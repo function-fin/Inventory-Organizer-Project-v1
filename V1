@@ -9,7 +9,6 @@ local TweenService = game:GetService("TweenService")
 
 local LocalPlayer = Players.LocalPlayer
 
--- IDs fornecidos
 local ASSETS = {
 	SUN = "rbxassetid://77667780640343",
 	CLOSE_TOP = "rbxassetid://129423512956533",
@@ -19,18 +18,23 @@ local ASSETS = {
 	CONFIRM_ICON = "rbxassetid://71647592856738",
 }
 
--- Filtro opcional de itens forçados pelo jogo
 local INVENTORY_FILTER = {
 	IGNORE_TOOL_NAMES = {
 		-- Ex: "Camera", "Phone"
 	},
-	KEEP_UNHANDED_ITEMS_OUT_OF_HAND = true, -- Se ao salvar o item NÃO estava na mão, evita que fique equipado na mão ao aplicar
-	HAND_GUARD_WINDOW = 3.5,               -- Segundos monitorando re-equip automático do jogo após aplicar
+	KEEP_UNHANDED_ITEMS_OUT_OF_HAND = true,
+	HAND_GUARD_WINDOW = 6.0, -- Janela reativa via ChildAdded após aplicar/renascer
+	MATCH_COMBAT_VARIANTS = true, -- Se "Combate" não estava na mão ao salvar, bloqueia variações tipo "Combate "
 }
 
+local function normalizeName(name)
+	return tostring(name or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+end
+
 local function isToolIgnored(toolName)
+	local norm = normalizeName(toolName)
 	for _, blocked in ipairs(INVENTORY_FILTER.IGNORE_TOOL_NAMES) do
-		if string.lower(toolName) == string.lower(blocked) then
+		if norm == normalizeName(blocked) then
 			return true
 		end
 	end
@@ -55,7 +59,7 @@ local FILE_PATH = FOLDER_NAME .. "/builds_" .. GAME_KEY .. ".json"
 local Data = {
 	autoApply = false,
 	lastBuildIndex = nil,
-	builds = {} -- { { name = "Build 1", items = {...}, handItems = {...}, excludedFromHand = {...} } }
+	builds = {}
 }
 
 local function canUseFS()
@@ -94,7 +98,6 @@ end
 
 loadData()
 
--- Utilitário para parent seguro (CoreGui -> fallback PlayerGui)
 local function getGuiParent()
 	local success, gui = pcall(function()
 		return gethui and gethui() or CoreGui
@@ -107,7 +110,6 @@ end
 
 local ParentGui = getGuiParent()
 
--- Remove instâncias anteriores se já estiverem abertas
 if ParentGui:FindFirstChild("ProjectInventoryOrganizerGui") then
 	ParentGui.ProjectInventoryOrganizerGui:Destroy()
 end
@@ -116,6 +118,17 @@ if ParentGui:FindFirstChild("ConfirmCloseUI_SPWN") then
 end
 
 -- // LÓGICA DO INVENTÁRIO // --
+local function isExcludedFromHand(toolName, excludedSet)
+	local norm = normalizeName(toolName)
+	if excludedSet[norm] then
+		return true
+	end
+	if INVENTORY_FILTER.MATCH_COMBAT_VARIANTS and excludedSet["combate"] and norm:find("combat", 1, true) then
+		return true
+	end
+	return false
+end
+
 local function captureInventorySnapshot()
 	local order = {}
 	local handItems = {}
@@ -129,7 +142,7 @@ local function captureInventorySnapshot()
 			if child:IsA("Tool") and not isToolIgnored(child.Name) then
 				table.insert(handItems, child.Name)
 				table.insert(order, child.Name)
-				allToolNames[child.Name] = true
+				allToolNames[normalizeName(child.Name)] = child.Name
 			end
 		end
 	end
@@ -138,21 +151,20 @@ local function captureInventorySnapshot()
 		for _, child in ipairs(backpack:GetChildren()) do
 			if child:IsA("Tool") and not isToolIgnored(child.Name) then
 				table.insert(order, child.Name)
-				allToolNames[child.Name] = true
+				allToolNames[normalizeName(child.Name)] = child.Name
 			end
 		end
 	end
 
-	-- Itens presentes no inventário que NÃO estavam na mão ao salvar
 	local handSet = {}
 	for _, name in ipairs(handItems) do
-		handSet[name] = true
+		handSet[normalizeName(name)] = true
 	end
 
 	local excludedFromHand = {}
-	for name in pairs(allToolNames) do
-		if not handSet[name] then
-			table.insert(excludedFromHand, name)
+	for norm, originalName in pairs(allToolNames) do
+		if not handSet[norm] then
+			table.insert(excludedFromHand, originalName)
 		end
 	end
 
@@ -160,36 +172,60 @@ local function captureInventorySnapshot()
 end
 
 local activeGuardToken = 0
-local function guardUnwantedHandItems(excludedList, backpack)
+local activeGuardConn = nil
+
+local function stopHandGuard()
+	activeGuardToken += 1
+	if activeGuardConn then
+		activeGuardConn:Disconnect()
+		activeGuardConn = nil
+	end
+end
+
+local function forceUnequipExcluded(char, backpack, excludedSet)
+	if not char or not backpack then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	for _, child in ipairs(char:GetChildren()) do
+		if child:IsA("Tool") and isExcludedFromHand(child.Name, excludedSet) then
+			if hum then
+				pcall(function() hum:UnequipTools() end)
+			end
+			pcall(function() child.Parent = backpack end)
+		end
+	end
+end
+
+local function guardUnwantedHandItems(excludedList)
+	stopHandGuard()
 	if not INVENTORY_FILTER.KEEP_UNHANDED_ITEMS_OUT_OF_HAND then return end
 	if not excludedList or #excludedList == 0 then return end
 
-	activeGuardToken += 1
 	local token = activeGuardToken
-
 	local excludedSet = {}
 	for _, name in ipairs(excludedList) do
-		excludedSet[name] = true
+		excludedSet[normalizeName(name)] = true
 	end
 
-	task.spawn(function()
-		local deadline = os.clock() + INVENTORY_FILTER.HAND_GUARD_WINDOW
-		while os.clock() < deadline and token == activeGuardToken do
-			local char = LocalPlayer.Character
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			local bp = LocalPlayer:FindFirstChildOfClass("Backpack") or backpack
+	local char = LocalPlayer.Character
+	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+	forceUnequipExcluded(char, backpack, excludedSet)
 
-			if char and bp then
-				for _, child in ipairs(char:GetChildren()) do
-					if child:IsA("Tool") and excludedSet[child.Name] then
-						if hum then
-							pcall(function() hum:UnequipTools() end)
-						end
-						pcall(function() child.Parent = bp end)
-					end
-				end
+	if char then
+		activeGuardConn = char.ChildAdded:Connect(function(child)
+			if token ~= activeGuardToken then return end
+			if child:IsA("Tool") and isExcludedFromHand(child.Name, excludedSet) then
+				local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+				task.defer(function()
+					if token ~= activeGuardToken then return end
+					forceUnequipExcluded(char, bp, excludedSet)
+				end)
 			end
-			task.wait(0.15)
+		end)
+	end
+
+	task.delay(INVENTORY_FILTER.HAND_GUARD_WINDOW, function()
+		if token == activeGuardToken then
+			stopHandGuard()
 		end
 	end)
 end
@@ -213,7 +249,6 @@ local function applyBuild(buildIndex)
 		return
 	end
 
-	-- Desequipa o que estiver na mão antes de reordenar
 	if humanoid then
 		pcall(function() humanoid:UnequipTools() end)
 		task.wait(0.05)
@@ -241,10 +276,10 @@ local function applyBuild(buildIndex)
 	end
 
 	local used = {}
-	-- 1) Reinsere na ordem exata da build selecionada
 	for _, itemName in ipairs(build.items) do
+		local targetNorm = normalizeName(itemName)
 		for i, tool in ipairs(allTools) do
-			if not used[i] and tool.Name == itemName then
+			if not used[i] and normalizeName(tool.Name) == targetNorm then
 				tool.Parent = backpack
 				used[i] = true
 				break
@@ -252,7 +287,6 @@ local function applyBuild(buildIndex)
 		end
 	end
 
-	-- 2) Devolve itens restantes (não listados na build)
 	for i, tool in ipairs(allTools) do
 		if not used[i] and tool.Parent == tempFolder then
 			tool.Parent = backpack
@@ -261,15 +295,14 @@ local function applyBuild(buildIndex)
 
 	tempFolder:Destroy()
 
-	-- Impede que itens que não estavam na mão ao salvar (ex.: Combate) fiquem na mão
-	guardUnwantedHandItems(build.excludedFromHand, backpack)
+	guardUnwantedHandItems(build.excludedFromHand)
 
 	isApplying = false
 end
 
--- Conexão de respawn para Auto Aplicar
 local respawnConn
 respawnConn = LocalPlayer.CharacterAdded:Connect(function()
+	stopHandGuard()
 	if not Data.autoApply or not Data.lastBuildIndex then return end
 	local backpack = LocalPlayer:WaitForChild("Backpack", 10)
 	if not backpack then return end
@@ -808,7 +841,7 @@ local function openConfirmCloseUI()
 
 	makeButton("YesButton", "SIM", UDim2.new(0, 12, 1, -12), Vector2.new(0, 1), function()
 		confirmOpen = false
-		activeGuardToken += 1
+		stopHandGuard()
 		ConfirmGui:Destroy()
 		if respawnConn then
 			respawnConn:Disconnect()
