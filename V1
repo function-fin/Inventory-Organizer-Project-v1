@@ -62,7 +62,7 @@ local Data = {
 	autoApply = false,
 	lastBuildIndex = nil,
 	builds = {},
-	deletedTools = {} -- Nomes de Tools removidos localmente via botão DELETE
+	deletedTools = {}
 }
 
 local function canUseFS()
@@ -121,7 +121,6 @@ if ParentGui:FindFirstChild("ConfirmCloseUI_SPWN") then
 	ParentGui.ConfirmCloseUI_SPWN:Destroy()
 end
 
--- Cofre local oculto para Tools removidas via DELETE (permite CTRL-Z ITENS)
 local vaultFolder = ReplicatedStorage:FindFirstChild("_SPWN_DeletedToolsVault")
 if not vaultFolder then
 	vaultFolder = Instance.new("Folder")
@@ -180,79 +179,46 @@ local function sweepDeletedTools()
 	end
 end
 
-local function getEquippedTool()
+local function getEquippedTools()
+	local list = {}
 	local char = LocalPlayer.Character
-	if not char then return nil end
+	if not char then return list end
 	for _, child in ipairs(char:GetChildren()) do
-		if child:IsA("Tool") then
-			return child
+		if child:IsA("Tool") and not isDeletedTool(child.Name) then
+			table.insert(list, child)
 		end
 	end
-	return nil
+	return list
 end
 
--- // LÓGICA DO INVENTÁRIO // --
+-- // LÓGICA DE BUILD (APENAS MÃO) VS INVENTÁRIO (BACKPACK) // --
 local function isExcludedFromHand(toolName, excludedSet)
 	local norm = normalizeName(toolName)
-	if excludedSet[norm] or isDeletedTool(toolName) then
+	if (excludedSet and excludedSet[norm]) or isDeletedTool(toolName) or isToolIgnored(toolName) then
 		return true
 	end
-	if isToolIgnored(toolName) then
-		return true
-	end
-	if INVENTORY_FILTER.MATCH_COMBAT_VARIANTS and (excludedSet["combate"] or excludedSet["combat"]) and norm:find("combat", 1, true) then
+	if INVENTORY_FILTER.MATCH_COMBAT_VARIANTS and norm:find("combat", 1, true) then
 		return true
 	end
 	return false
 end
 
-local function captureInventorySnapshot()
-	local order = {}
+local function captureBuildSnapshot()
 	local handItems = {}
-	local allToolNames = {}
+	local seen = {}
 
-	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-	local character = LocalPlayer.Character
-
-	if character then
-		for _, child in ipairs(character:GetChildren()) do
-			if child:IsA("Tool") and not isToolIgnored(child.Name) and not isDeletedTool(child.Name) then
-				table.insert(handItems, child.Name)
-				table.insert(order, child.Name)
-				allToolNames[normalizeName(child.Name)] = child.Name
+	local equipped = getEquippedTools()
+	for _, tool in ipairs(equipped) do
+		if not isToolIgnored(tool.Name) then
+			local norm = normalizeName(tool.Name)
+			if not seen[norm] then
+				seen[norm] = true
+				table.insert(handItems, tool.Name)
 			end
 		end
 	end
 
-	if backpack then
-		for _, child in ipairs(backpack:GetChildren()) do
-			if child:IsA("Tool") and not isToolIgnored(child.Name) and not isDeletedTool(child.Name) then
-				table.insert(order, child.Name)
-				allToolNames[normalizeName(child.Name)] = child.Name
-			end
-		end
-	end
-
-	local handSet = {}
-	for _, name in ipairs(handItems) do
-		handSet[normalizeName(name)] = true
-	end
-
-	local excludedFromHand = {}
-	for norm, originalName in pairs(allToolNames) do
-		if not handSet[norm] then
-			table.insert(excludedFromHand, originalName)
-		end
-	end
-
-	for _, blocked in ipairs(INVENTORY_FILTER.IGNORE_TOOL_NAMES) do
-		local norm = normalizeName(blocked)
-		if not handSet[norm] then
-			table.insert(excludedFromHand, blocked)
-		end
-	end
-
-	return order, handItems, excludedFromHand
+	return handItems
 end
 
 local activeGuardToken = 0
@@ -292,33 +258,35 @@ local function releaseToolToBackpack(tool, backpack)
 	end)
 end
 
-local function forceUnequipExcluded(char, backpack, excludedSet)
+local function forceUnequipExcluded(char, backpack, allowedSet)
 	if not char or not backpack then return end
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	for _, child in ipairs(char:GetChildren()) do
-		if child:IsA("Tool") and isExcludedFromHand(child.Name, excludedSet) then
-			if hum then
-				pcall(function() hum:UnequipTools() end)
+		if child:IsA("Tool") then
+			local norm = normalizeName(child.Name)
+			if isExcludedFromHand(child.Name, nil) or (allowedSet and not allowedSet[norm]) then
+				if hum then
+					pcall(function() hum:UnequipTools() end)
+				end
+				releaseToolToBackpack(child, backpack)
 			end
-			releaseToolToBackpack(child, backpack)
 		end
 	end
 end
 
-local function guardUnwantedHandItems(excludedList)
+local function guardBuildHand(allowedList)
 	stopHandGuard()
 	if not INVENTORY_FILTER.KEEP_UNHANDED_ITEMS_OUT_OF_HAND then return end
-	if not excludedList or #excludedList == 0 then return end
 
 	local token = activeGuardToken
-	local excludedSet = {}
-	for _, name in ipairs(excludedList) do
-		excludedSet[normalizeName(name)] = true
+	local allowedSet = {}
+	for _, name in ipairs(allowedList or {}) do
+		allowedSet[normalizeName(name)] = true
 	end
 
 	local char = LocalPlayer.Character
 	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-	forceUnequipExcluded(char, backpack, excludedSet)
+	forceUnequipExcluded(char, backpack, allowedSet)
 	sweepDeletedTools()
 
 	if char then
@@ -331,11 +299,12 @@ local function guardUnwantedHandItems(excludedList)
 							vaultTool(child)
 						end
 					end)
-				elseif isExcludedFromHand(child.Name, excludedSet) then
+				elseif isExcludedFromHand(child.Name, nil) then
 					local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
 					task.defer(function()
-						if token ~= activeGuardToken then return end
-						forceUnequipExcluded(char, bp, excludedSet)
+						if token == activeGuardToken then
+							forceUnequipExcluded(char, bp, allowedSet)
+						end
 					end)
 				end
 			end
@@ -363,80 +332,70 @@ local function applyBuild(buildIndex)
 	local character = LocalPlayer.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 
-	if not backpack then
+	if not backpack or not character or not humanoid then
 		isApplying = false
 		return
 	end
 
-	if humanoid then
-		pcall(function() humanoid:UnequipTools() end)
-		task.wait(0.05)
-	end
-
-	local tempFolder = Instance.new("Folder")
-	tempFolder.Name = "_InvOrganizerTemp"
-
-	local allTools = {}
-
-	if character then
-		for _, child in ipairs(character:GetChildren()) do
-			if child:IsA("Tool") then
-				if isDeletedTool(child.Name) then
-					vaultTool(child)
-				else
-					table.insert(allTools, child)
-					child.Parent = tempFolder
-				end
-			end
+	local allowedSet = {}
+	for _, itemName in ipairs(build.items) do
+		if not isDeletedTool(itemName) and not isToolIgnored(itemName) then
+			allowedSet[normalizeName(itemName)] = true
 		end
 	end
 
-	for _, child in ipairs(backpack:GetChildren()) do
+	-- 1) Remove da mão tudo que NÃO pertence à build selecionada
+	for _, child in ipairs(character:GetChildren()) do
 		if child:IsA("Tool") then
 			if isDeletedTool(child.Name) then
 				vaultTool(child)
-			else
-				table.insert(allTools, child)
-				child.Parent = tempFolder
+			elseif isExcludedFromHand(child.Name, nil) or not allowedSet[normalizeName(child.Name)] then
+				pcall(function() child.Parent = backpack end)
 			end
 		end
 	end
 
-	local used = {}
+	-- 2) Busca as Tools da build selecionada (em ordem) no Backpack ou Character e equipa
+	local usedInstances = {}
 	for _, itemName in ipairs(build.items) do
-		if not isDeletedTool(itemName) then
-			local targetNorm = normalizeName(itemName)
-			for i, tool in ipairs(allTools) do
-				if not used[i] and normalizeName(tool.Name) == targetNorm then
-					tool.Parent = backpack
-					used[i] = true
+		local targetNorm = normalizeName(itemName)
+		if not isDeletedTool(itemName) and not isToolIgnored(itemName) then
+			local foundTool = nil
+
+			for _, child in ipairs(character:GetChildren()) do
+				if child:IsA("Tool") and not usedInstances[child] and normalizeName(child.Name) == targetNorm then
+					foundTool = child
 					break
 				end
 			end
+
+			if not foundTool then
+				for _, child in ipairs(backpack:GetChildren()) do
+					if child:IsA("Tool") and not usedInstances[child] and normalizeName(child.Name) == targetNorm then
+						foundTool = child
+						break
+					end
+				end
+			end
+
+			if foundTool then
+				usedInstances[foundTool] = true
+				pcall(function()
+					foundTool.Enabled = true
+					humanoid:EquipTool(foundTool)
+				end)
+				task.wait(0.06)
+			end
 		end
 	end
 
-	for i, tool in ipairs(allTools) do
-		if not used[i] and tool.Parent == tempFolder then
-			tool.Parent = backpack
-		end
-	end
-
-	tempFolder:Destroy()
-
-	local excludedList = deepCopyList(build.excludedFromHand)
-	for _, blocked in ipairs(INVENTORY_FILTER.IGNORE_TOOL_NAMES) do
-		table.insert(excludedList, blocked)
-	end
-	for _, deletedName in ipairs(Data.deletedTools) do
-		table.insert(excludedList, deletedName)
-	end
-	guardUnwantedHandItems(excludedList)
+	-- 3) Garante que o restante do Backpack continue intacto como Inventário
+	sweepDeletedTools()
+	guardBuildHand(build.items)
 
 	isApplying = false
 end
 
--- Observador contínuo de Backpack para manter 
 local backpackWatchConn = nil
 local function hookBackpackWatch(backpack)
 	if backpackWatchConn then
@@ -445,6 +404,7 @@ local function hookBackpackWatch(backpack)
 	end
 	if not backpack then return end
 	backpackWatchConn = backpack.ChildAdded:Connect(function(child)
+		if isApplying then return end
 		if child:IsA("Tool") and isDeletedTool(child.Name) then
 			task.defer(function()
 				vaultTool(child)
@@ -460,8 +420,8 @@ respawnConn = LocalPlayer.CharacterAdded:Connect(function(char)
 	hookBackpackWatch(backpack)
 	sweepDeletedTools()
 
-	local charWatch
-	charWatch = char.ChildAdded:Connect(function(child)
+	char.ChildAdded:Connect(function(child)
+		if isApplying then return end
 		if child:IsA("Tool") and isDeletedTool(child.Name) then
 			task.defer(function()
 				vaultTool(child)
@@ -624,7 +584,6 @@ Divider.BorderSizePixel = 0
 Divider.ZIndex = 11
 Divider.Parent = MainFrame
 
--- Pill "Builds" + Botões DELETE e CTRL-Z ITENS ao lado
 local TabPill = Instance.new("Frame")
 TabPill.Size = UDim2.new(0, 104, 0, 24)
 TabPill.Position = UDim2.new(0, 11, 0, 50)
@@ -685,8 +644,8 @@ end
 refreshUndoButtonText()
 
 DeleteToolBtn.MouseButton1Click:Connect(function()
-	local equipped = getEquippedTool()
-	if not equipped then
+	local equipped = getEquippedTools()
+	if #equipped == 0 then
 		DeleteToolBtn.Text = "SEM MAO!"
 		task.delay(1.1, function()
 			if DeleteToolBtn and DeleteToolBtn.Parent then
@@ -696,9 +655,10 @@ DeleteToolBtn.MouseButton1Click:Connect(function()
 		return
 	end
 
-	local toolName = equipped.Name
-	addDeletedToolName(toolName)
-	vaultTool(equipped)
+	for _, tool in ipairs(equipped) do
+		addDeletedToolName(tool.Name)
+		vaultTool(tool)
+	end
 	sweepDeletedTools()
 	refreshUndoButtonText()
 
@@ -878,7 +838,7 @@ local function renderBuilds()
 		CountLabel.Position = UDim2.new(0, 38, 0, 21)
 		CountLabel.BackgroundTransparency = 1
 		CountLabel.Font = Enum.Font.Arcade
-		CountLabel.Text = count .. (count == 1 and " item" or " itens")
+		CountLabel.Text = count .. (count == 1 and " na mao" or " na mao")
 		CountLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
 		CountLabel.TextSize = 11
 		CountLabel.TextXAlignment = Enum.TextXAlignment.Left
@@ -939,7 +899,7 @@ local function renderBuilds()
 		DeleteBtn.ZIndex = 13
 		DeleteBtn.Parent = Card
 
-		DeleteBtn.MouseButton1Click:Connect(function()
+DeleteBtn.MouseButton1Click:Connect(function()
 			table.remove(Data.builds, buildIndex)
 			if Data.lastBuildIndex == buildIndex then
 				Data.lastBuildIndex = nil
@@ -970,9 +930,9 @@ saveCorner.Parent = SaveBtn
 addStroke(SaveBtn, 1.6, Color3.fromRGB(255, 255, 255))
 
 SaveBtn.MouseButton1Click:Connect(function()
-	local items, handItems, excludedFromHand = captureInventorySnapshot()
-	if #items == 0 then
-		SaveBtn.Text = "Inventario Vazio!"
+	local handItems = captureBuildSnapshot()
+	if #handItems == 0 then
+		SaveBtn.Text = "Sem Item na Mao!"
 		task.delay(1.2, function()
 			if SaveBtn and SaveBtn.Parent then
 				SaveBtn.Text = "Salvar Build"
@@ -984,9 +944,7 @@ SaveBtn.MouseButton1Click:Connect(function()
 	local nextNum = #Data.builds + 1
 	table.insert(Data.builds, {
 		name = "Build " .. nextNum,
-		items = deepCopyList(items),
-		handItems = deepCopyList(handItems),
-		excludedFromHand = deepCopyList(excludedFromHand)
+		items = deepCopyList(handItems)
 	})
 	saveData()
 	renderBuilds()
@@ -999,7 +957,7 @@ SaveBtn.MouseButton1Click:Connect(function()
 	end)
 end)
 
--- // POPUP DE CONFIRMAÇÃO AO FECHAR 
+-- // POPUP DE CONFIRMAÇÃO AO FECHAR (ConfirmCloseUI_SPWN) // --
 local confirmOpen = false
 
 local function openConfirmCloseUI()
