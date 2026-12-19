@@ -1,11 +1,12 @@
 -- // PROJECT Inventory Organizer // --
--- Design original preservado + Lógica de Hotbar Universal corrigida
+-- Desenvolvido em Luau nativo com persistência isolada por jogo
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local CoreGui = game:GetService("CoreGui")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -25,6 +26,7 @@ local INVENTORY_FILTER = {
 	},
 	KEEP_UNHANDED_ITEMS_OUT_OF_HAND = true,
 	HAND_GUARD_WINDOW = 6.0,
+	MATCH_COMBAT_VARIANTS = true,
 }
 
 local function normalizeName(name)
@@ -60,7 +62,7 @@ local Data = {
 	autoApply = false,
 	lastBuildIndex = nil,
 	builds = {},
-	deletedTools = {}
+	deletedTools = {} -- Nomes de Tools removidos localmente via botão DELETE
 }
 
 local function canUseFS()
@@ -70,9 +72,12 @@ end
 local function loadData()
 	if canUseFS() then
 		pcall(function()
-			if not isfolder(FOLDER_NAME) then makefolder(FOLDER_NAME) end
+			if not isfolder(FOLDER_NAME) then
+				makefolder(FOLDER_NAME)
+			end
 			if isfile(FILE_PATH) then
-				local decoded = HttpService:JSONDecode(readfile(FILE_PATH))
+				local content = readfile(FILE_PATH)
+				local decoded = HttpService:JSONDecode(content)
 				if type(decoded) == "table" then
 					Data.autoApply = decoded.autoApply == true
 					Data.lastBuildIndex = decoded.lastBuildIndex
@@ -87,7 +92,9 @@ end
 local function saveData()
 	if canUseFS() then
 		pcall(function()
-			if not isfolder(FOLDER_NAME) then makefolder(FOLDER_NAME) end
+			if not isfolder(FOLDER_NAME) then
+				makefolder(FOLDER_NAME)
+			end
 			writefile(FILE_PATH, HttpService:JSONEncode(Data))
 		end)
 	end
@@ -114,12 +121,12 @@ if ParentGui:FindFirstChild("ConfirmCloseUI_SPWN") then
 	ParentGui.ConfirmCloseUI_SPWN:Destroy()
 end
 
--- Cofre local para Tools removidas via DELETE
-local vaultFolder = LocalPlayer:FindFirstChild("_SPWN_DeletedToolsVault")
+-- Cofre local oculto para Tools removidas via DELETE (permite CTRL-Z ITENS)
+local vaultFolder = ReplicatedStorage:FindFirstChild("_SPWN_DeletedToolsVault")
 if not vaultFolder then
 	vaultFolder = Instance.new("Folder")
 	vaultFolder.Name = "_SPWN_DeletedToolsVault"
-	pcall(function() vaultFolder.Parent = LocalPlayer end)
+	pcall(function() vaultFolder.Parent = ReplicatedStorage end)
 end
 
 local function isDeletedTool(toolName)
@@ -163,6 +170,7 @@ local function sweepDeletedTools()
 			end
 		end
 	end
+
 	if backpack then
 		for _, child in ipairs(backpack:GetChildren()) do
 			if child:IsA("Tool") and isDeletedTool(child.Name) then
@@ -176,41 +184,171 @@ local function getEquippedTool()
 	local char = LocalPlayer.Character
 	if not char then return nil end
 	for _, child in ipairs(char:GetChildren()) do
-		if child:IsA("Tool") then return child end
+		if child:IsA("Tool") then
+			return child
+		end
 	end
 	return nil
 end
 
--- // CAPTURA DA HOTBAR (ORDEM VISUAL) // --
-local function captureHotbarSnapshot()
-	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-	if not backpack then return {}, {} end
-
-	local tools = {}
-	for _, child in ipairs(backpack:GetChildren()) do
-		if child:IsA("Tool") and not isToolIgnored(child.Name) and not isDeletedTool(child.Name) then
-			table.insert(tools, child)
-		end
+-- // LÓGICA DO INVENTÁRIO // --
+local function isExcludedFromHand(toolName, excludedSet)
+	local norm = normalizeName(toolName)
+	if excludedSet[norm] or isDeletedTool(toolName) then
+		return true
 	end
-
-	-- Ordena pela ordem visual (LayoutOrder se existir, depois pela ordem de inserção/Name)
-	table.sort(tools, function(a, b)
-		if a.LayoutOrder ~= b.LayoutOrder then
-			return a.LayoutOrder < b.LayoutOrder
-		end
-		return a.Name < b.Name
-	end)
-
-	local order = {}
-	local excluded = {}
-	for _, t in ipairs(tools) do
-		table.insert(order, t.Name)
+	if isToolIgnored(toolName) then
+		return true
 	end
-
-	return order, excluded
+	if INVENTORY_FILTER.MATCH_COMBAT_VARIANTS and (excludedSet["combate"] or excludedSet["combat"]) and norm:find("combat", 1, true) then
+		return true
+	end
+	return false
 end
 
--- // APLICAÇÃO UNIVERSAL DA HOTBAR // --
+local function captureInventorySnapshot()
+	local order = {}
+	local handItems = {}
+	local allToolNames = {}
+
+	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+	local character = LocalPlayer.Character
+
+	if character then
+		for _, child in ipairs(character:GetChildren()) do
+			if child:IsA("Tool") and not isToolIgnored(child.Name) and not isDeletedTool(child.Name) then
+				table.insert(handItems, child.Name)
+				table.insert(order, child.Name)
+				allToolNames[normalizeName(child.Name)] = child.Name
+			end
+		end
+	end
+
+	if backpack then
+		for _, child in ipairs(backpack:GetChildren()) do
+			if child:IsA("Tool") and not isToolIgnored(child.Name) and not isDeletedTool(child.Name) then
+				table.insert(order, child.Name)
+				allToolNames[normalizeName(child.Name)] = child.Name
+			end
+		end
+	end
+
+	local handSet = {}
+	for _, name in ipairs(handItems) do
+		handSet[normalizeName(name)] = true
+	end
+
+	local excludedFromHand = {}
+	for norm, originalName in pairs(allToolNames) do
+		if not handSet[norm] then
+			table.insert(excludedFromHand, originalName)
+		end
+	end
+
+	for _, blocked in ipairs(INVENTORY_FILTER.IGNORE_TOOL_NAMES) do
+		local norm = normalizeName(blocked)
+		if not handSet[norm] then
+			table.insert(excludedFromHand, blocked)
+		end
+	end
+
+	return order, handItems, excludedFromHand
+end
+
+local activeGuardToken = 0
+local activeGuardConn = nil
+local disabledTools = {}
+
+local function restoreDisabledTools()
+	for tool in pairs(disabledTools) do
+		pcall(function()
+			if tool and tool.Parent and not isDeletedTool(tool.Name) then
+				tool.Enabled = true
+			end
+		end)
+	end
+	table.clear(disabledTools)
+end
+
+local function stopHandGuard()
+	activeGuardToken += 1
+	if activeGuardConn then
+		activeGuardConn:Disconnect()
+		activeGuardConn = nil
+	end
+	restoreDisabledTools()
+end
+
+local function releaseToolToBackpack(tool, backpack)
+	if not tool or not backpack then return end
+	if isDeletedTool(tool.Name) then
+		vaultTool(tool)
+		return
+	end
+	pcall(function()
+		tool.Enabled = false
+		disabledTools[tool] = true
+		tool.Parent = backpack
+	end)
+end
+
+local function forceUnequipExcluded(char, backpack, excludedSet)
+	if not char or not backpack then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	for _, child in ipairs(char:GetChildren()) do
+		if child:IsA("Tool") and isExcludedFromHand(child.Name, excludedSet) then
+			if hum then
+				pcall(function() hum:UnequipTools() end)
+			end
+			releaseToolToBackpack(child, backpack)
+		end
+	end
+end
+
+local function guardUnwantedHandItems(excludedList)
+	stopHandGuard()
+	if not INVENTORY_FILTER.KEEP_UNHANDED_ITEMS_OUT_OF_HAND then return end
+	if not excludedList or #excludedList == 0 then return end
+
+	local token = activeGuardToken
+	local excludedSet = {}
+	for _, name in ipairs(excludedList) do
+		excludedSet[normalizeName(name)] = true
+	end
+
+	local char = LocalPlayer.Character
+	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+	forceUnequipExcluded(char, backpack, excludedSet)
+	sweepDeletedTools()
+
+	if char then
+		activeGuardConn = char.ChildAdded:Connect(function(child)
+			if token ~= activeGuardToken then return end
+			if child:IsA("Tool") then
+				if isDeletedTool(child.Name) then
+					task.defer(function()
+						if token == activeGuardToken then
+							vaultTool(child)
+						end
+					end)
+				elseif isExcludedFromHand(child.Name, excludedSet) then
+					local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+					task.defer(function()
+						if token ~= activeGuardToken then return end
+						forceUnequipExcluded(char, bp, excludedSet)
+					end)
+				end
+			end
+		end)
+	end
+
+	task.delay(INVENTORY_FILTER.HAND_GUARD_WINDOW, function()
+		if token == activeGuardToken then
+			stopHandGuard()
+		end
+	end)
+end
+
 local isApplying = false
 local function applyBuild(buildIndex)
 	if isApplying then return end
@@ -224,108 +362,116 @@ local function applyBuild(buildIndex)
 	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
 	local character = LocalPlayer.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if not backpack then isApplying = false return end
+
+	if not backpack then
+		isApplying = false
+		return
+	end
 
 	if humanoid then
 		pcall(function() humanoid:UnequipTools() end)
 		task.wait(0.05)
 	end
 
-	-- Coleta todos os Tools (Backpack + Character)
+	local tempFolder = Instance.new("Folder")
+	tempFolder.Name = "_InvOrganizerTemp"
+
 	local allTools = {}
-	for _, c in ipairs(backpack:GetChildren()) do
-		if c:IsA("Tool") then table.insert(allTools, c) end
-	end
+
 	if character then
-		for _, c in ipairs(character:GetChildren()) do
-			if c:IsA("Tool") then table.insert(allTools, c) end
+		for _, child in ipairs(character:GetChildren()) do
+			if child:IsA("Tool") then
+				if isDeletedTool(child.Name) then
+					vaultTool(child)
+				else
+					table.insert(allTools, child)
+					child.Parent = tempFolder
+				end
+			end
 		end
 	end
 
-	-- Pool por nome para suportar duplicatas
-	local pool = {}
-	for _, t in ipairs(allTools) do
-		if not isDeletedTool(t.Name) then
-			pool[t.Name] = pool[t.Name] or {}
-			table.insert(pool[t.Name], t)
+	for _, child in ipairs(backpack:GetChildren()) do
+		if child:IsA("Tool") then
+			if isDeletedTool(child.Name) then
+				vaultTool(child)
+			else
+				table.insert(allTools, child)
+				child.Parent = tempFolder
+			end
 		end
 	end
 
-	-- Monta a ordem desejada (itens da build primeiro)
-	local ordered = {}
-	local usedSet = {}
-	for _, name in ipairs(build.items) do
-		if pool[name] and #pool[name] > 0 and not usedSet[name] then
-			local tool = table.remove(pool[name], 1)
-			table.insert(ordered, tool)
-			usedSet[name] = true
-		end
-	end
-
-	-- Itens restantes (fora da build) vão para o final em ordem alfabética
-	local leftovers = {}
-	for _, list in pairs(pool) do
-		for _, t in ipairs(list) do
-			table.insert(leftovers, t)
-		end
-	end
-	table.sort(leftovers, function(a, b) return a.Name < b.Name end)
-	for _, t in ipairs(leftovers) do
-		table.insert(ordered, t)
-	end
-
-	-- Força o re-parent na ordem exata para atualizar a hotbar universalmente
-	for _, t in ipairs(ordered) do
-		pcall(function() t.Parent = nil end)
-	end
-	task.wait(0.02)
-	for pos, t in ipairs(ordered) do
-		pcall(function()
-			t.LayoutOrder = pos
-			t.Parent = backpack
-		end)
-		task.wait(0.01)
-	end
-
-	-- Re-equipa os itens da build para atualizar a barra inferior visualmente
-	if humanoid and INVENTORY_FILTER.KEEP_UNHANDED_ITEMS_OUT_OF_HAND then
-		task.wait(0.05)
-		for _, name in ipairs(build.items) do
-			for _, t in ipairs(backpack:GetChildren()) do
-				if t:IsA("Tool") and normalizeName(t.Name) == normalizeName(name) then
-					pcall(function() humanoid:EquipTool(t) end)
-					task.wait(0.03)
+	local used = {}
+	for _, itemName in ipairs(build.items) do
+		if not isDeletedTool(itemName) then
+			local targetNorm = normalizeName(itemName)
+			for i, tool in ipairs(allTools) do
+				if not used[i] and normalizeName(tool.Name) == targetNorm then
+					tool.Parent = backpack
+					used[i] = true
 					break
 				end
 			end
 		end
 	end
 
-	sweepDeletedTools()
+	for i, tool in ipairs(allTools) do
+		if not used[i] and tool.Parent == tempFolder then
+			tool.Parent = backpack
+		end
+	end
+
+	tempFolder:Destroy()
+
+	local excludedList = deepCopyList(build.excludedFromHand)
+	for _, blocked in ipairs(INVENTORY_FILTER.IGNORE_TOOL_NAMES) do
+		table.insert(excludedList, blocked)
+	end
+	for _, deletedName in ipairs(Data.deletedTools) do
+		table.insert(excludedList, deletedName)
+	end
+	guardUnwantedHandItems(excludedList)
+
 	isApplying = false
 end
 
--- Watcher de Backpack para itens deletados
+-- Observador contínuo de Backpack para manter Tools deletadas fora do inventário após respawn/sync
 local backpackWatchConn = nil
 local function hookBackpackWatch(backpack)
-	if backpackWatchConn then backpackWatchConn:Disconnect() backpackWatchConn = nil end
+	if backpackWatchConn then
+		backpackWatchConn:Disconnect()
+		backpackWatchConn = nil
+	end
 	if not backpack then return end
 	backpackWatchConn = backpack.ChildAdded:Connect(function(child)
 		if child:IsA("Tool") and isDeletedTool(child.Name) then
-			task.defer(function() vaultTool(child) end)
+			task.defer(function()
+				vaultTool(child)
+			end)
 		end
 	end)
 end
 
 local respawnConn
 respawnConn = LocalPlayer.CharacterAdded:Connect(function(char)
+	stopHandGuard()
 	local backpack = LocalPlayer:WaitForChild("Backpack", 10)
 	hookBackpackWatch(backpack)
 	sweepDeletedTools()
 
+	local charWatch
+	charWatch = char.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") and isDeletedTool(child.Name) then
+			task.defer(function()
+				vaultTool(child)
+			end)
+		end
+	end)
+
 	if not Data.autoApply or not Data.lastBuildIndex then return end
 	if not backpack then return end
-	task.wait(1.5)
+	task.wait(1.2)
 	if Data.autoApply and Data.lastBuildIndex and Data.builds[Data.lastBuildIndex] then
 		applyBuild(Data.lastBuildIndex)
 	end
@@ -334,7 +480,7 @@ end)
 hookBackpackWatch(LocalPlayer:FindFirstChildOfClass("Backpack"))
 sweepDeletedTools()
 
--- // CONSTRUÇÃO DA INTERFACE (DESIGN ORIGINAL PRESERVADO) // --
+-- // CONSTRUÇÃO DA INTERFACE // --
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "ProjectInventoryOrganizerGui"
 ScreenGui.ResetOnSpawn = false
@@ -347,6 +493,7 @@ local function makeDraggable(frame, dragHandle, canDragFn)
 	dragHandle = dragHandle or frame
 	local dragging = false
 	local dragInput, dragStart, startPos
+
 	dragHandle.InputBegan:Connect(function(input)
 		if canDragFn and not canDragFn() then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -354,21 +501,33 @@ local function makeDraggable(frame, dragHandle, canDragFn)
 			dragStart = input.Position
 			startPos = frame.Position
 			input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then dragging = false end
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
 			end)
 		end
 	end)
+
 	dragHandle.InputChanged:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 			dragInput = input
 		end
 	end)
+
 	UserInputService.InputChanged:Connect(function(input)
 		if not dragging then return end
-		if canDragFn and not canDragFn() then dragging = false return end
+		if canDragFn and not canDragFn() then
+			dragging = false
+			return
+		end
 		if input == dragInput then
 			local delta = input.Position - dragStart
-			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+			frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
 		end
 	end)
 end
@@ -410,7 +569,10 @@ ToggleBtn.ScaleType = Enum.ScaleType.Fit
 ToggleBtn.Active = true
 ToggleBtn.ZIndex = 20
 ToggleBtn.Parent = ScreenGui
-makeDraggable(ToggleBtn, ToggleBtn, function() return not MainFrame.Visible end)
+
+makeDraggable(ToggleBtn, ToggleBtn, function()
+	return not MainFrame.Visible
+end)
 
 local TopBar = Instance.new("Frame")
 TopBar.Name = "TopBar"
@@ -462,6 +624,7 @@ Divider.BorderSizePixel = 0
 Divider.ZIndex = 11
 Divider.Parent = MainFrame
 
+-- Pill "Builds" + Botões DELETE e CTRL-Z ITENS ao lado
 local TabPill = Instance.new("Frame")
 TabPill.Size = UDim2.new(0, 104, 0, 24)
 TabPill.Position = UDim2.new(0, 11, 0, 50)
@@ -525,37 +688,61 @@ DeleteToolBtn.MouseButton1Click:Connect(function()
 	local equipped = getEquippedTool()
 	if not equipped then
 		DeleteToolBtn.Text = "SEM MAO!"
-		task.delay(1.1, function() if DeleteToolBtn and DeleteToolBtn.Parent then DeleteToolBtn.Text = "DELETE" end end)
+		task.delay(1.1, function()
+			if DeleteToolBtn and DeleteToolBtn.Parent then
+				DeleteToolBtn.Text = "DELETE"
+			end
+		end)
 		return
 	end
+
 	local toolName = equipped.Name
 	addDeletedToolName(toolName)
 	vaultTool(equipped)
 	sweepDeletedTools()
 	refreshUndoButtonText()
+
 	DeleteToolBtn.Text = "REMOVIDO!"
-	task.delay(1.1, function() if DeleteToolBtn and DeleteToolBtn.Parent then DeleteToolBtn.Text = "DELETE" end end)
+	task.delay(1.1, function()
+		if DeleteToolBtn and DeleteToolBtn.Parent then
+			DeleteToolBtn.Text = "DELETE"
+		end
+	end)
 end)
 
 UndoToolBtn.MouseButton1Click:Connect(function()
 	if #Data.deletedTools == 0 then
 		UndoToolBtn.Text = "VAZIO!"
-		task.delay(1.1, function() if UndoToolBtn and UndoToolBtn.Parent then refreshUndoButtonText() end end)
+		task.delay(1.1, function()
+			if UndoToolBtn and UndoToolBtn.Parent then
+				refreshUndoButtonText()
+			end
+		end)
 		return
 	end
+
 	local restoredName = table.remove(Data.deletedTools)
 	saveData()
 	refreshUndoButtonText()
+
 	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
 	if vaultFolder and backpack then
 		for _, item in ipairs(vaultFolder:GetChildren()) do
 			if item:IsA("Tool") and normalizeName(item.Name) == normalizeName(restoredName) then
-				pcall(function() item.Enabled = true item.Parent = backpack end)
+				pcall(function()
+					item.Enabled = true
+					item.Parent = backpack
+				end)
 			end
 		end
 	end
+
 	UndoToolBtn.Text = "VOLTOU!"
-	task.delay(1.1, function() if UndoToolBtn and UndoToolBtn.Parent then refreshUndoButtonText() end end)
+	task.delay(1.1, function()
+		if UndoToolBtn and UndoToolBtn.Parent then
+			refreshUndoButtonText()
+		end
+	end)
 end)
 
 local SectionLabel = Instance.new("TextLabel")
@@ -640,11 +827,14 @@ ListLayout.Parent = BuildsScroll
 
 local function renderBuilds()
 	for _, child in ipairs(BuildsScroll:GetChildren()) do
-		if child:IsA("Frame") then child:Destroy() end
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
 	end
 
 	for index, build in ipairs(Data.builds) do
 		local buildIndex = index
+
 		local Card = Instance.new("Frame")
 		Card.Name = "BuildCard_" .. buildIndex
 		Card.Size = UDim2.new(1, -2, 0, 38)
@@ -780,34 +970,51 @@ saveCorner.Parent = SaveBtn
 addStroke(SaveBtn, 1.6, Color3.fromRGB(255, 255, 255))
 
 SaveBtn.MouseButton1Click:Connect(function()
-	local items, excluded = captureHotbarSnapshot()
+	local items, handItems, excludedFromHand = captureInventorySnapshot()
 	if #items == 0 then
 		SaveBtn.Text = "Inventario Vazio!"
-		task.delay(1.2, function() if SaveBtn and SaveBtn.Parent then SaveBtn.Text = "Salvar Build" end end)
+		task.delay(1.2, function()
+			if SaveBtn and SaveBtn.Parent then
+				SaveBtn.Text = "Salvar Build"
+			end
+		end)
 		return
 	end
+
 	local nextNum = #Data.builds + 1
 	table.insert(Data.builds, {
 		name = "Build " .. nextNum,
 		items = deepCopyList(items),
-		excludedFromHand = deepCopyList(excluded)
+		handItems = deepCopyList(handItems),
+		excludedFromHand = deepCopyList(excludedFromHand)
 	})
 	saveData()
 	renderBuilds()
+
 	SaveBtn.Text = "Build Salva!"
-	task.delay(1, function() if SaveBtn and SaveBtn.Parent then SaveBtn.Text = "Salvar Build" end end)
+	task.delay(1, function()
+		if SaveBtn and SaveBtn.Parent then
+			SaveBtn.Text = "Salvar Build"
+		end
+	end)
 end)
 
--- // POPUP DE CONFIRMAÇÃO // --
+-- // POPUP DE CONFIRMAÇÃO AO FECHAR (ConfirmCloseUI_SPWN) // --
 local confirmOpen = false
+
 local function openConfirmCloseUI()
 	if confirmOpen then return end
 	confirmOpen = true
-	if ParentGui:FindFirstChild("ConfirmCloseUI_SPWN") then ParentGui.ConfirmCloseUI_SPWN:Destroy() end
+
+	if ParentGui:FindFirstChild("ConfirmCloseUI_SPWN") then
+		ParentGui.ConfirmCloseUI_SPWN:Destroy()
+	end
 
 	local function create(class, props, parent)
 		local inst = Instance.new(class)
-		for k, v in pairs(props) do inst[k] = v end
+		for k, v in pairs(props) do
+			inst[k] = v
+		end
 		inst.Parent = parent
 		return inst
 	end
@@ -819,7 +1026,9 @@ local function openConfirmCloseUI()
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	}, ParentGui)
 
-	create("UIScale", { Scale = UserInputService.TouchEnabled and 1.0 or 1.45 }, ConfirmGui)
+	create("UIScale", {
+		Scale = UserInputService.TouchEnabled and 1.0 or 1.45
+	}, ConfirmGui)
 
 	local ConfirmFrame = create("Frame", {
 		Name = "MainFrame",
@@ -890,6 +1099,7 @@ local function openConfirmCloseUI()
 			btn.BackgroundColor3 = inverted and Color3.new(1, 1, 1) or Color3.new(0, 0, 0)
 			btn.TextColor3 = inverted and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
 		end
+
 		btn.MouseButton1Down:Connect(function() setState(true) end)
 		btn.MouseButton1Up:Connect(function() setState(false) end)
 		btn.MouseLeave:Connect(function() setState(false) end)
@@ -899,15 +1109,47 @@ local function openConfirmCloseUI()
 
 	makeButton("YesButton", "SIM", UDim2.new(0, 12, 1, -12), Vector2.new(0, 1), function()
 		confirmOpen = false
-		if backpackWatchConn then backpackWatchConn:Disconnect() backpackWatchConn = nil end
-		if respawnConn then respawnConn:Disconnect() end
+		stopHandGuard()
+		if backpackWatchConn then
+			backpackWatchConn:Disconnect()
+			backpackWatchConn = nil
+		end
 		ConfirmGui:Destroy()
+		if respawnConn then
+			respawnConn:Disconnect()
+		end
 		ScreenGui:Destroy()
 	end)
 
 	makeButton("NoButton", "NÃO", UDim2.new(1, -12, 1, -12), Vector2.new(1, 1), function()
 		confirmOpen = false
 		ConfirmGui:Destroy()
+	end)
+
+	local dragging, dragInput, dragStart, startPos
+	local uiScale = ConfirmGui:FindFirstChildOfClass("UIScale")
+	local scaleFactor = uiScale and uiScale.Scale or 1
+
+	ConfirmFrame.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging, dragStart, startPos = true, input.Position, ConfirmFrame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then dragging = false end
+			end)
+		end
+	end)
+
+	ConfirmFrame.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = (input.Position - dragStart) / scaleFactor
+			ConfirmFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
 	end)
 end
 
