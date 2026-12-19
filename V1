@@ -15,7 +15,25 @@ local ASSETS = {
 	CONFIRM_ICON = "rbxassetid://71647592856738",
 }
 
--- Sistema de Memória por Jogo (GameId + PlaceId fallback)
+local INVENTORY_FILTER = {
+	EXCLUDE_EQUIPPED_ON_SAVE = true, -- Não salva o item que está na mão ao clicar em Salvar Build
+	STRICT_IGNORE_ON_APPLY = true,   -- Não reinsere itens ignorados na hotbar ao aplicar (mantém fora da ordem)
+	DESTROY_IGNORED_LOCAL = false,   -- Se true, remove localmente tools listadas em IGNORE_TOOL_NAMES (use com cautela)
+	IGNORE_TOOL_NAMES = {
+		-- Adicione aqui nomes exatos de itens forçados pelo jogo, ex:
+		-- "Camera", "Phone", "Fists"
+	},
+}
+
+local function isToolIgnored(toolName)
+	for _, blocked in ipairs(INVENTORY_FILTER.IGNORE_TOOL_NAMES) do
+		if string.lower(toolName) == string.lower(blocked) then
+			return true
+		end
+	end
+	return false
+end
+
 local GAME_KEY = tostring(game.GameId ~= 0 and game.GameId or game.PlaceId)
 local FOLDER_NAME = "ProjectInventoryOrganizer"
 local FILE_PATH = FOLDER_NAME .. "/builds_" .. GAME_KEY .. ".json"
@@ -62,7 +80,6 @@ end
 
 loadData()
 
--- Utilitário para parent seguro (CoreGui -> fallback PlayerGui)
 local function getGuiParent()
 	local success, gui = pcall(function()
 		return gethui and gethui() or CoreGui
@@ -75,7 +92,6 @@ end
 
 local ParentGui = getGuiParent()
 
--- Remove instâncias anteriores se já estiverem abertas
 if ParentGui:FindFirstChild("ProjectInventoryOrganizerGui") then
 	ParentGui.ProjectInventoryOrganizerGui:Destroy()
 end
@@ -83,15 +99,14 @@ if ParentGui:FindFirstChild("ConfirmCloseUI_SPWN") then
 	ParentGui.ConfirmCloseUI_SPWN:Destroy()
 end
 
--- // LÓGICA DO INVENTÁRIO // --
 local function getCurrentInventoryOrder()
 	local order = {}
 	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
 	local character = LocalPlayer.Character
 
-	if character then
+	if not INVENTORY_FILTER.EXCLUDE_EQUIPPED_ON_SAVE and character then
 		for _, child in ipairs(character:GetChildren()) do
-			if child:IsA("Tool") then
+			if child:IsA("Tool") and not isToolIgnored(child.Name) then
 				table.insert(order, child.Name)
 			end
 		end
@@ -99,7 +114,7 @@ local function getCurrentInventoryOrder()
 
 	if backpack then
 		for _, child in ipairs(backpack:GetChildren()) do
-			if child:IsA("Tool") then
+			if child:IsA("Tool") and not isToolIgnored(child.Name) then
 				table.insert(order, child.Name)
 			end
 		end
@@ -136,20 +151,33 @@ local function applyBuild(buildIndex)
 	tempFolder.Name = "_InvOrganizerTemp"
 
 	local availableTools = {}
+	local ignoredTools = {}
+
 	for _, child in ipairs(backpack:GetChildren()) do
 		if child:IsA("Tool") then
-			table.insert(availableTools, child)
-			child.Parent = tempFolder
+			if isToolIgnored(child.Name) then
+				table.insert(ignoredTools, child)
+				if INVENTORY_FILTER.DESTROY_IGNORED_LOCAL then
+					pcall(function() child:Destroy() end)
+				else
+					child.Parent = tempFolder
+				end
+			else
+				table.insert(availableTools, child)
+				child.Parent = tempFolder
+			end
 		end
 	end
 
 	local used = {}
 	for _, itemName in ipairs(build.items) do
-		for i, tool in ipairs(availableTools) do
-			if not used[i] and tool.Name == itemName then
-				tool.Parent = backpack
-				used[i] = true
-				break
+		if not isToolIgnored(itemName) then
+			for i, tool in ipairs(availableTools) do
+				if not used[i] and tool.Name == itemName then
+					tool.Parent = backpack
+					used[i] = true
+					break
+				end
 			end
 		end
 	end
@@ -160,11 +188,18 @@ local function applyBuild(buildIndex)
 		end
 	end
 
+	if not INVENTORY_FILTER.DESTROY_IGNORED_LOCAL and not INVENTORY_FILTER.STRICT_IGNORE_ON_APPLY then
+		for _, tool in ipairs(ignoredTools) do
+			if tool.Parent == tempFolder then
+				tool.Parent = backpack
+			end
+		end
+	end
+
 	tempFolder:Destroy()
 	isApplying = false
 end
 
--- Conexão de respawn para Auto Aplicar
 local respawnConn
 respawnConn = LocalPlayer.CharacterAdded:Connect(function()
 	if not Data.autoApply or not Data.lastBuildIndex then return end
@@ -176,7 +211,6 @@ respawnConn = LocalPlayer.CharacterAdded:Connect(function()
 	end
 end)
 
--- // CONSTRUÇÃO DA INTERFACE // --
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "ProjectInventoryOrganizerGui"
 ScreenGui.ResetOnSpawn = false
@@ -185,7 +219,6 @@ ScreenGui.DisplayOrder = 1
 ScreenGui.IgnoreGuiInset = true
 ScreenGui.Parent = ParentGui
 
--- Função para tornar frames arrastáveis (PC e Mobile) com suporte a bloqueio
 local function makeDraggable(frame, dragHandle, canDragFn)
 	dragHandle = dragHandle or frame
 	local dragging = false
@@ -229,7 +262,6 @@ local function makeDraggable(frame, dragHandle, canDragFn)
 	end)
 end
 
--- Utilitário para borda branca
 local function addStroke(parent, thickness, color)
 	local stroke = Instance.new("UIStroke")
 	stroke.Thickness = thickness or 1.8
@@ -239,7 +271,6 @@ local function addStroke(parent, thickness, color)
 	return stroke
 end
 
--- Frame Principal (tamanho compacto alinhado à segunda imagem)
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "MainFrame"
 MainFrame.Size = UDim2.new(0, 396, 0, 268)
@@ -257,7 +288,6 @@ mainCorner.CornerRadius = UDim.new(0, 10)
 mainCorner.Parent = MainFrame
 addStroke(MainFrame, 2, Color3.fromRGB(255, 255, 255))
 
--- Botão externo flutuante (levemente menor; travado para arrastar quando MainFrame está aberto)
 local ToggleBtn = Instance.new("ImageButton")
 ToggleBtn.Name = "ExternalToggle"
 ToggleBtn.Size = UDim2.new(0, 46, 0, 46)
@@ -274,7 +304,6 @@ makeDraggable(ToggleBtn, ToggleBtn, function()
 	return not MainFrame.Visible
 end)
 
--- Top Bar
 local TopBar = Instance.new("Frame")
 TopBar.Name = "TopBar"
 TopBar.Size = UDim2.new(1, 0, 0, 42)
@@ -317,7 +346,6 @@ CloseBtn.ScaleType = Enum.ScaleType.Fit
 CloseBtn.ZIndex = 12
 CloseBtn.Parent = TopBar
 
--- Linha divisória superior
 local Divider = Instance.new("Frame")
 Divider.Size = UDim2.new(1, -18, 0, 2)
 Divider.Position = UDim2.new(0, 9, 0, 42)
@@ -326,7 +354,6 @@ Divider.BorderSizePixel = 0
 Divider.ZIndex = 11
 Divider.Parent = MainFrame
 
--- Pill "Builds"
 local TabPill = Instance.new("Frame")
 TabPill.Size = UDim2.new(0, 132, 0, 24)
 TabPill.Position = UDim2.new(0, 11, 0, 50)
@@ -348,7 +375,6 @@ TabLabel.TextSize = 14
 TabLabel.ZIndex = 12
 TabLabel.Parent = TabPill
 
--- Linha "Minhas Builds" + Toggle "Auto Aplicar"
 local SectionLabel = Instance.new("TextLabel")
 SectionLabel.Size = UDim2.new(0, 150, 0, 22)
 SectionLabel.Position = UDim2.new(0, 12, 0, 81)
@@ -403,7 +429,6 @@ ToggleTrack.MouseButton1Click:Connect(function()
 	TweenService:Create(ToggleKnob, TweenInfo.new(0.15, Enum.EasingStyle.Quad), { Position = targetPos }):Play()
 end)
 
--- Container ScrollingFrame para as Builds
 local BuildsScroll = Instance.new("ScrollingFrame")
 BuildsScroll.Name = "BuildsScroll"
 BuildsScroll.Size = UDim2.new(1, -22, 0, 118)
@@ -430,7 +455,6 @@ ListLayout.Padding = UDim.new(0, 6)
 ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
 ListLayout.Parent = BuildsScroll
 
--- Renderização dinâmica da lista de builds
 local function renderBuilds()
 	for _, child in ipairs(BuildsScroll:GetChildren()) do
 		if child:IsA("Frame") then
@@ -556,7 +580,6 @@ local function renderBuilds()
 	end
 end
 
--- Botão inferior "Salvar Build"
 local SaveBtn = Instance.new("TextButton")
 SaveBtn.Name = "SaveBuildBtn"
 SaveBtn.Size = UDim2.new(1, -24, 0, 28)
@@ -602,6 +625,7 @@ SaveBtn.MouseButton1Click:Connect(function()
 	end)
 end)
 
+-- // POPUP DE CONFIRMAÇÃO AO FECHAR (ConfirmCloseUI_SPWN) // --
 local confirmOpen = false
 
 local function openConfirmCloseUI()
@@ -723,7 +747,6 @@ local function openConfirmCloseUI()
 		ConfirmGui:Destroy()
 	end)
 
-	-- Drag isolado
 	local dragging, dragInput, dragStart, startPos
 	local uiScale = ConfirmGui:FindFirstChildOfClass("UIScale")
 	local scaleFactor = uiScale and uiScale.Scale or 1
