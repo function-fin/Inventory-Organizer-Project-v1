@@ -20,11 +20,12 @@ local ASSETS = {
 
 local INVENTORY_FILTER = {
 	IGNORE_TOOL_NAMES = {
-		-- Ex: "Camera", "Phone"
+		"Combat",
+		"Combate",
 	},
 	KEEP_UNHANDED_ITEMS_OUT_OF_HAND = true,
 	HAND_GUARD_WINDOW = 6.0, -- Janela reativa via ChildAdded após aplicar/renascer
-	MATCH_COMBAT_VARIANTS = true, -- Se "Combate" não estava na mão ao salvar, bloqueia variações tipo "Combate "
+	MATCH_COMBAT_VARIANTS = true,
 }
 
 local function normalizeName(name)
@@ -123,7 +124,10 @@ local function isExcludedFromHand(toolName, excludedSet)
 	if excludedSet[norm] then
 		return true
 	end
-	if INVENTORY_FILTER.MATCH_COMBAT_VARIANTS and excludedSet["combate"] and norm:find("combat", 1, true) then
+	if isToolIgnored(toolName) then
+		return true
+	end
+	if INVENTORY_FILTER.MATCH_COMBAT_VARIANTS and (excludedSet["combate"] or excludedSet["combat"]) and norm:find("combat", 1, true) then
 		return true
 	end
 	return false
@@ -168,11 +172,31 @@ local function captureInventorySnapshot()
 		end
 	end
 
+	-- Garante que Combat/Combate também entre na guarda caso não esteja na mão ao salvar
+	for _, blocked in ipairs(INVENTORY_FILTER.IGNORE_TOOL_NAMES) do
+		local norm = normalizeName(blocked)
+		if not handSet[norm] then
+			table.insert(excludedFromHand, blocked)
+		end
+	end
+
 	return order, handItems, excludedFromHand
 end
 
 local activeGuardToken = 0
 local activeGuardConn = nil
+local disabledTools = {}
+
+local function restoreDisabledTools()
+	for tool in pairs(disabledTools) do
+		pcall(function()
+			if tool and tool.Parent then
+				tool.Enabled = true
+			end
+		end)
+	end
+	table.clear(disabledTools)
+end
 
 local function stopHandGuard()
 	activeGuardToken += 1
@@ -180,6 +204,16 @@ local function stopHandGuard()
 		activeGuardConn:Disconnect()
 		activeGuardConn = nil
 	end
+	restoreDisabledTools()
+end
+
+local function releaseToolToBackpack(tool, backpack)
+	if not tool or not backpack then return end
+	pcall(function()
+		tool.Enabled = false
+		disabledTools[tool] = true
+		tool.Parent = backpack
+	end)
 end
 
 local function forceUnequipExcluded(char, backpack, excludedSet)
@@ -190,7 +224,7 @@ local function forceUnequipExcluded(char, backpack, excludedSet)
 			if hum then
 				pcall(function() hum:UnequipTools() end)
 			end
-			pcall(function() child.Parent = backpack end)
+			releaseToolToBackpack(child, backpack)
 		end
 	end
 end
@@ -295,7 +329,11 @@ local function applyBuild(buildIndex)
 
 	tempFolder:Destroy()
 
-	guardUnwantedHandItems(build.excludedFromHand)
+	local excludedList = deepCopyList(build.excludedFromHand)
+	for _, blocked in ipairs(INVENTORY_FILTER.IGNORE_TOOL_NAMES) do
+		table.insert(excludedList, blocked)
+	end
+	guardUnwantedHandItems(excludedList)
 
 	isApplying = false
 end
