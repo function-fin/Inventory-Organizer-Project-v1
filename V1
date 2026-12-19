@@ -1,6 +1,3 @@
--- // PROJECT Inventory Organizer // --
--- Desenvolvido em Luau nativo com persistência isolada por jogo
-
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local CoreGui = game:GetService("CoreGui")
@@ -9,7 +6,6 @@ local TweenService = game:GetService("TweenService")
 
 local LocalPlayer = Players.LocalPlayer
 
--- IDs fornecidos
 local ASSETS = {
 	SUN = "rbxassetid://77667780640343",
 	CLOSE_TOP = "rbxassetid://129423512956533",
@@ -606,7 +602,6 @@ SaveBtn.MouseButton1Click:Connect(function()
 	end)
 end)
 
--- // POPUP DE CONFIRMAÇÃO AO FECHAR (ConfirmCloseUI_SPWN) // --
 local confirmOpen = false
 
 local function openConfirmCloseUI()
@@ -764,5 +759,4 @@ CloseBtn.MouseButton1Click:Connect(function()
 	openConfirmCloseUI()
 end)
 
--- Render inicial
 renderBuilds()
