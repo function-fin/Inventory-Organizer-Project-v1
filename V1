@@ -1,0 +1,768 @@
+-- // PROJECT Inventory Organizer // --
+-- Desenvolvido em Luau nativo com persistência isolada por jogo
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local CoreGui = game:GetService("CoreGui")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- IDs fornecidos
+local ASSETS = {
+	SUN = "rbxassetid://77667780640343",
+	CLOSE_TOP = "rbxassetid://129423512956533",
+	EDIT = "rbxassetid://105157650009654",
+	DELETE = "rbxassetid://78774633521849",
+	TOGGLE_BTN = "rbxassetid://106793942036818",
+	CONFIRM_ICON = "rbxassetid://71647592856738",
+}
+
+-- Sistema de Memória por Jogo (GameId + PlaceId fallback)
+local GAME_KEY = tostring(game.GameId ~= 0 and game.GameId or game.PlaceId)
+local FOLDER_NAME = "ProjectInventoryOrganizer"
+local FILE_PATH = FOLDER_NAME .. "/builds_" .. GAME_KEY .. ".json"
+
+local Data = {
+	autoApply = false,
+	lastBuildIndex = nil,
+	builds = {} -- { { name = "Build 1", items = {"Sword", "Gun"} } }
+}
+
+local function canUseFS()
+	return (writefile and readfile and isfile and makefolder and isfolder) ~= nil
+end
+
+local function loadData()
+	if canUseFS() then
+		pcall(function()
+			if not isfolder(FOLDER_NAME) then
+				makefolder(FOLDER_NAME)
+			end
+			if isfile(FILE_PATH) then
+				local content = readfile(FILE_PATH)
+				local decoded = HttpService:JSONDecode(content)
+				if type(decoded) == "table" then
+					Data.autoApply = decoded.autoApply == true
+					Data.lastBuildIndex = decoded.lastBuildIndex
+					Data.builds = type(decoded.builds) == "table" and decoded.builds or {}
+				end
+			end
+		end)
+	end
+end
+
+local function saveData()
+	if canUseFS() then
+		pcall(function()
+			if not isfolder(FOLDER_NAME) then
+				makefolder(FOLDER_NAME)
+			end
+			writefile(FILE_PATH, HttpService:JSONEncode(Data))
+		end)
+	end
+end
+
+loadData()
+
+-- Utilitário para parent seguro (CoreGui -> fallback PlayerGui)
+local function getGuiParent()
+	local success, gui = pcall(function()
+		return gethui and gethui() or CoreGui
+	end)
+	if success and gui then
+		return gui
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local ParentGui = getGuiParent()
+
+-- Remove instâncias anteriores se já estiverem abertas
+if ParentGui:FindFirstChild("ProjectInventoryOrganizerGui") then
+	ParentGui.ProjectInventoryOrganizerGui:Destroy()
+end
+if ParentGui:FindFirstChild("ConfirmCloseUI_SPWN") then
+	ParentGui.ConfirmCloseUI_SPWN:Destroy()
+end
+
+-- // LÓGICA DO INVENTÁRIO // --
+local function getCurrentInventoryOrder()
+	local order = {}
+	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+	local character = LocalPlayer.Character
+
+	if character then
+		for _, child in ipairs(character:GetChildren()) do
+			if child:IsA("Tool") then
+				table.insert(order, child.Name)
+			end
+		end
+	end
+
+	if backpack then
+		for _, child in ipairs(backpack:GetChildren()) do
+			if child:IsA("Tool") then
+				table.insert(order, child.Name)
+			end
+		end
+	end
+
+	return order
+end
+
+local isApplying = false
+local function applyBuild(buildIndex)
+	if isApplying then return end
+	local build = Data.builds[buildIndex]
+	if not build or not build.items or #build.items == 0 then return end
+
+	isApplying = true
+	Data.lastBuildIndex = buildIndex
+	saveData()
+
+	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+	local character = LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+	if not backpack then
+		isApplying = false
+		return
+	end
+
+	if humanoid then
+		humanoid:UnequipTools()
+		task.wait(0.05)
+	end
+
+	local tempFolder = Instance.new("Folder")
+	tempFolder.Name = "_InvOrganizerTemp"
+
+	local availableTools = {}
+	for _, child in ipairs(backpack:GetChildren()) do
+		if child:IsA("Tool") then
+			table.insert(availableTools, child)
+			child.Parent = tempFolder
+		end
+	end
+
+	local used = {}
+	for _, itemName in ipairs(build.items) do
+		for i, tool in ipairs(availableTools) do
+			if not used[i] and tool.Name == itemName then
+				tool.Parent = backpack
+				used[i] = true
+				break
+			end
+		end
+	end
+
+	for i, tool in ipairs(availableTools) do
+		if not used[i] and tool.Parent == tempFolder then
+			tool.Parent = backpack
+		end
+	end
+
+	tempFolder:Destroy()
+	isApplying = false
+end
+
+-- Conexão de respawn para Auto Aplicar
+local respawnConn
+respawnConn = LocalPlayer.CharacterAdded:Connect(function()
+	if not Data.autoApply or not Data.lastBuildIndex then return end
+	local backpack = LocalPlayer:WaitForChild("Backpack", 10)
+	if not backpack then return end
+	task.wait(1.2)
+	if Data.autoApply and Data.lastBuildIndex and Data.builds[Data.lastBuildIndex] then
+		applyBuild(Data.lastBuildIndex)
+	end
+end)
+
+-- // CONSTRUÇÃO DA INTERFACE // --
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "ProjectInventoryOrganizerGui"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.DisplayOrder = 1
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.Parent = ParentGui
+
+-- Função para tornar frames arrastáveis (PC e Mobile) com suporte a bloqueio
+local function makeDraggable(frame, dragHandle, canDragFn)
+	dragHandle = dragHandle or frame
+	local dragging = false
+	local dragInput, dragStart, startPos
+
+	dragHandle.InputBegan:Connect(function(input)
+		if canDragFn and not canDragFn() then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = frame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	dragHandle.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if not dragging then return end
+		if canDragFn and not canDragFn() then
+			dragging = false
+			return
+		end
+		if input == dragInput then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+-- Utilitário para borda branca
+local function addStroke(parent, thickness, color)
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = thickness or 1.8
+	stroke.Color = color or Color3.fromRGB(255, 255, 255)
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Parent = parent
+	return stroke
+end
+
+-- Frame Principal (tamanho compacto alinhado à segunda imagem)
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 396, 0, 268)
+MainFrame.Position = UDim2.new(0.56, 0, 0.54, 0)
+MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+MainFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.ClipsDescendants = false
+MainFrame.ZIndex = 10
+MainFrame.Parent = ScreenGui
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 10)
+mainCorner.Parent = MainFrame
+addStroke(MainFrame, 2, Color3.fromRGB(255, 255, 255))
+
+-- Botão externo flutuante (levemente menor; travado para arrastar quando MainFrame está aberto)
+local ToggleBtn = Instance.new("ImageButton")
+ToggleBtn.Name = "ExternalToggle"
+ToggleBtn.Size = UDim2.new(0, 46, 0, 46)
+ToggleBtn.Position = UDim2.new(0.035, 0, 0.25, 0)
+ToggleBtn.BackgroundTransparency = 1
+ToggleBtn.BorderSizePixel = 0
+ToggleBtn.Image = ASSETS.TOGGLE_BTN
+ToggleBtn.ScaleType = Enum.ScaleType.Fit
+ToggleBtn.Active = true
+ToggleBtn.ZIndex = 20
+ToggleBtn.Parent = ScreenGui
+
+makeDraggable(ToggleBtn, ToggleBtn, function()
+	return not MainFrame.Visible
+end)
+
+-- Top Bar
+local TopBar = Instance.new("Frame")
+TopBar.Name = "TopBar"
+TopBar.Size = UDim2.new(1, 0, 0, 42)
+TopBar.BackgroundTransparency = 1
+TopBar.Active = true
+TopBar.ZIndex = 11
+TopBar.Parent = MainFrame
+makeDraggable(MainFrame, TopBar)
+
+local SunIcon = Instance.new("ImageLabel")
+SunIcon.Name = "SunIcon"
+SunIcon.Size = UDim2.new(0, 28, 0, 28)
+SunIcon.Position = UDim2.new(0, 10, 0.5, -14)
+SunIcon.BackgroundTransparency = 1
+SunIcon.Image = ASSETS.SUN
+SunIcon.ScaleType = Enum.ScaleType.Fit
+SunIcon.ZIndex = 12
+SunIcon.Parent = TopBar
+
+local Title = Instance.new("TextLabel")
+Title.Name = "Title"
+Title.Size = UDim2.new(1, -92, 1, 0)
+Title.Position = UDim2.new(0, 44, 0, 0)
+Title.BackgroundTransparency = 1
+Title.Font = Enum.Font.Arcade
+Title.Text = "PROJECT Inventory Organizer"
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.TextSize = 16
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.ZIndex = 12
+Title.Parent = TopBar
+
+local CloseBtn = Instance.new("ImageButton")
+CloseBtn.Name = "CloseTopBtn"
+CloseBtn.Size = UDim2.new(0, 28, 0, 28)
+CloseBtn.Position = UDim2.new(1, -38, 0.5, -14)
+CloseBtn.BackgroundTransparency = 1
+CloseBtn.Image = ASSETS.CLOSE_TOP
+CloseBtn.ScaleType = Enum.ScaleType.Fit
+CloseBtn.ZIndex = 12
+CloseBtn.Parent = TopBar
+
+-- Linha divisória superior
+local Divider = Instance.new("Frame")
+Divider.Size = UDim2.new(1, -18, 0, 2)
+Divider.Position = UDim2.new(0, 9, 0, 42)
+Divider.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+Divider.BorderSizePixel = 0
+Divider.ZIndex = 11
+Divider.Parent = MainFrame
+
+-- Pill "Builds"
+local TabPill = Instance.new("Frame")
+TabPill.Size = UDim2.new(0, 132, 0, 24)
+TabPill.Position = UDim2.new(0, 11, 0, 50)
+TabPill.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+TabPill.ZIndex = 11
+TabPill.Parent = MainFrame
+local tabCorner = Instance.new("UICorner")
+tabCorner.CornerRadius = UDim.new(1, 0)
+tabCorner.Parent = TabPill
+addStroke(TabPill, 1.5, Color3.fromRGB(255, 255, 255))
+
+local TabLabel = Instance.new("TextLabel")
+TabLabel.Size = UDim2.new(1, 0, 1, 0)
+TabLabel.BackgroundTransparency = 1
+TabLabel.Font = Enum.Font.Arcade
+TabLabel.Text = "Builds"
+TabLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+TabLabel.TextSize = 14
+TabLabel.ZIndex = 12
+TabLabel.Parent = TabPill
+
+-- Linha "Minhas Builds" + Toggle "Auto Aplicar"
+local SectionLabel = Instance.new("TextLabel")
+SectionLabel.Size = UDim2.new(0, 150, 0, 22)
+SectionLabel.Position = UDim2.new(0, 12, 0, 81)
+SectionLabel.BackgroundTransparency = 1
+SectionLabel.Font = Enum.Font.Arcade
+SectionLabel.Text = "Minhas Builds"
+SectionLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+SectionLabel.TextSize = 15
+SectionLabel.TextXAlignment = Enum.TextXAlignment.Left
+SectionLabel.ZIndex = 11
+SectionLabel.Parent = MainFrame
+
+local AutoLabel = Instance.new("TextLabel")
+AutoLabel.Size = UDim2.new(0, 115, 0, 22)
+AutoLabel.Position = UDim2.new(1, -168, 0, 81)
+AutoLabel.BackgroundTransparency = 1
+AutoLabel.Font = Enum.Font.Arcade
+AutoLabel.Text = "Auto Aplicar"
+AutoLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+AutoLabel.TextSize = 14
+AutoLabel.TextXAlignment = Enum.TextXAlignment.Right
+AutoLabel.ZIndex = 11
+AutoLabel.Parent = MainFrame
+
+local ToggleTrack = Instance.new("TextButton")
+ToggleTrack.Name = "AutoToggle"
+ToggleTrack.Size = UDim2.new(0, 40, 0, 20)
+ToggleTrack.Position = UDim2.new(1, -51, 0, 82)
+ToggleTrack.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+ToggleTrack.Text = ""
+ToggleTrack.ZIndex = 12
+ToggleTrack.Parent = MainFrame
+local trackCorner = Instance.new("UICorner")
+trackCorner.CornerRadius = UDim.new(1, 0)
+trackCorner.Parent = ToggleTrack
+addStroke(ToggleTrack, 1.5, Color3.fromRGB(255, 255, 255))
+
+local ToggleKnob = Instance.new("Frame")
+ToggleKnob.Size = UDim2.new(0, 14, 0, 14)
+ToggleKnob.Position = Data.autoApply and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7)
+ToggleKnob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+ToggleKnob.ZIndex = 13
+ToggleKnob.Parent = ToggleTrack
+local knobCorner = Instance.new("UICorner")
+knobCorner.CornerRadius = UDim.new(1, 0)
+knobCorner.Parent = ToggleKnob
+
+ToggleTrack.MouseButton1Click:Connect(function()
+	Data.autoApply = not Data.autoApply
+	saveData()
+	local targetPos = Data.autoApply and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7)
+	TweenService:Create(ToggleKnob, TweenInfo.new(0.15, Enum.EasingStyle.Quad), { Position = targetPos }):Play()
+end)
+
+-- Container ScrollingFrame para as Builds
+local BuildsScroll = Instance.new("ScrollingFrame")
+BuildsScroll.Name = "BuildsScroll"
+BuildsScroll.Size = UDim2.new(1, -22, 0, 118)
+BuildsScroll.Position = UDim2.new(0, 11, 0, 108)
+BuildsScroll.BackgroundTransparency = 1
+BuildsScroll.BorderSizePixel = 0
+BuildsScroll.ScrollBarThickness = 3
+BuildsScroll.ScrollBarImageColor3 = Color3.fromRGB(255, 255, 255)
+BuildsScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+BuildsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+BuildsScroll.Active = true
+BuildsScroll.ZIndex = 11
+BuildsScroll.Parent = MainFrame
+
+local ScrollPad = Instance.new("UIPadding")
+ScrollPad.PaddingTop = UDim.new(0, 2)
+ScrollPad.PaddingBottom = UDim.new(0, 4)
+ScrollPad.PaddingLeft = UDim.new(0, 2)
+ScrollPad.PaddingRight = UDim.new(0, 4)
+ScrollPad.Parent = BuildsScroll
+
+local ListLayout = Instance.new("UIListLayout")
+ListLayout.Padding = UDim.new(0, 6)
+ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+ListLayout.Parent = BuildsScroll
+
+-- Renderização dinâmica da lista de builds
+local function renderBuilds()
+	for _, child in ipairs(BuildsScroll:GetChildren()) do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+
+	for index, build in ipairs(Data.builds) do
+		local Card = Instance.new("Frame")
+		Card.Name = "BuildCard_" .. index
+		Card.Size = UDim2.new(1, -2, 0, 38)
+		Card.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+		Card.LayoutOrder = index
+		Card.Active = true
+		Card.ZIndex = 12
+		Card.Parent = BuildsScroll
+
+		local cardCorner = Instance.new("UICorner")
+		cardCorner.CornerRadius = UDim.new(0, 6)
+		cardCorner.Parent = Card
+		addStroke(Card, 1.5, Color3.fromRGB(255, 255, 255))
+
+		local CardSun = Instance.new("ImageLabel")
+		CardSun.Size = UDim2.new(0, 24, 0, 24)
+		CardSun.Position = UDim2.new(0, 8, 0.5, -12)
+		CardSun.BackgroundTransparency = 1
+		CardSun.Image = ASSETS.SUN
+		CardSun.ScaleType = Enum.ScaleType.Fit
+		CardSun.ZIndex = 13
+		CardSun.Parent = Card
+
+		local NameBox = Instance.new("TextBox")
+		NameBox.Size = UDim2.new(1, -198, 0, 18)
+		NameBox.Position = UDim2.new(0, 38, 0, 4)
+		NameBox.BackgroundTransparency = 1
+		NameBox.Font = Enum.Font.Arcade
+		NameBox.Text = build.name
+		NameBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+		NameBox.TextSize = 14
+		NameBox.TextXAlignment = Enum.TextXAlignment.Left
+		NameBox.TextEditable = false
+		NameBox.ClearTextOnFocus = false
+		NameBox.ZIndex = 13
+		NameBox.Parent = Card
+
+		local count = build.items and #build.items or 0
+		local CountLabel = Instance.new("TextLabel")
+		CountLabel.Size = UDim2.new(1, -198, 0, 13)
+		CountLabel.Position = UDim2.new(0, 38, 0, 21)
+		CountLabel.BackgroundTransparency = 1
+		CountLabel.Font = Enum.Font.Arcade
+		CountLabel.Text = count .. (count == 1 and " item" or " itens")
+		CountLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+		CountLabel.TextSize = 11
+		CountLabel.TextXAlignment = Enum.TextXAlignment.Left
+		CountLabel.ZIndex = 13
+		CountLabel.Parent = Card
+
+		local ApplyBtn = Instance.new("TextButton")
+		ApplyBtn.Size = UDim2.new(0, 78, 0, 24)
+		ApplyBtn.Position = UDim2.new(1, -152, 0.5, -12)
+		ApplyBtn.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+		ApplyBtn.Font = Enum.Font.Arcade
+		ApplyBtn.Text = (Data.lastBuildIndex == index) and "Aplicado" or "Aplicar"
+		ApplyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		ApplyBtn.TextSize = 12
+		ApplyBtn.ZIndex = 13
+		ApplyBtn.Parent = Card
+		local applyCorner = Instance.new("UICorner")
+		applyCorner.CornerRadius = UDim.new(1, 0)
+		applyCorner.Parent = ApplyBtn
+		addStroke(ApplyBtn, 1.3, Color3.fromRGB(255, 255, 255))
+
+		ApplyBtn.MouseButton1Click:Connect(function()
+			applyBuild(index)
+			renderBuilds()
+		end)
+
+		local EditBtn = Instance.new("ImageButton")
+		EditBtn.Size = UDim2.new(0, 24, 0, 24)
+		EditBtn.Position = UDim2.new(1, -64, 0.5, -12)
+		EditBtn.BackgroundTransparency = 1
+		EditBtn.Image = ASSETS.EDIT
+		EditBtn.ScaleType = Enum.ScaleType.Fit
+		EditBtn.ZIndex = 13
+		EditBtn.Parent = Card
+
+		EditBtn.MouseButton1Click:Connect(function()
+			NameBox.TextEditable = true
+			NameBox:CaptureFocus()
+		end)
+
+		NameBox.FocusLost:Connect(function()
+			NameBox.TextEditable = false
+			local trimmed = NameBox.Text:match("^%s*(.-)%s*$")
+			if trimmed ~= "" then
+				Data.builds[index].name = trimmed
+				saveData()
+			else
+				NameBox.Text = Data.builds[index].name
+			end
+		end)
+
+		local DeleteBtn = Instance.new("ImageButton")
+		DeleteBtn.Size = UDim2.new(0, 24, 0, 24)
+		DeleteBtn.Position = UDim2.new(1, -33, 0.5, -12)
+		DeleteBtn.BackgroundTransparency = 1
+		DeleteBtn.Image = ASSETS.DELETE
+		DeleteBtn.ScaleType = Enum.ScaleType.Fit
+		DeleteBtn.ZIndex = 13
+		DeleteBtn.Parent = Card
+
+		DeleteBtn.MouseButton1Click:Connect(function()
+			table.remove(Data.builds, index)
+			if Data.lastBuildIndex == index then
+				Data.lastBuildIndex = nil
+			elseif Data.lastBuildIndex and Data.lastBuildIndex > index then
+				Data.lastBuildIndex = Data.lastBuildIndex - 1
+			end
+			saveData()
+			renderBuilds()
+		end)
+	end
+end
+
+-- Botão inferior "Salvar Build"
+local SaveBtn = Instance.new("TextButton")
+SaveBtn.Name = "SaveBuildBtn"
+SaveBtn.Size = UDim2.new(1, -24, 0, 28)
+SaveBtn.Position = UDim2.new(0, 12, 1, -38)
+SaveBtn.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+SaveBtn.Font = Enum.Font.Arcade
+SaveBtn.Text = "Salvar Build"
+SaveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+SaveBtn.TextSize = 15
+SaveBtn.ZIndex = 12
+SaveBtn.Parent = MainFrame
+
+local saveCorner = Instance.new("UICorner")
+saveCorner.CornerRadius = UDim.new(1, 0)
+saveCorner.Parent = SaveBtn
+addStroke(SaveBtn, 1.6, Color3.fromRGB(255, 255, 255))
+
+SaveBtn.MouseButton1Click:Connect(function()
+	local items = getCurrentInventoryOrder()
+	if #items == 0 then
+		SaveBtn.Text = "Inventario Vazio!"
+		task.delay(1.2, function()
+			if SaveBtn and SaveBtn.Parent then
+				SaveBtn.Text = "Salvar Build"
+			end
+		end)
+		return
+	end
+
+	local nextNum = #Data.builds + 1
+	table.insert(Data.builds, {
+		name = "Build " .. nextNum,
+		items = items
+	})
+	saveData()
+	renderBuilds()
+
+	SaveBtn.Text = "Build Salva!"
+	task.delay(1, function()
+		if SaveBtn and SaveBtn.Parent then
+			SaveBtn.Text = "Salvar Build"
+		end
+	end)
+end)
+
+-- // POPUP DE CONFIRMAÇÃO AO FECHAR (ConfirmCloseUI_SPWN) // --
+local confirmOpen = false
+
+local function openConfirmCloseUI()
+	if confirmOpen then return end
+	confirmOpen = true
+
+	if ParentGui:FindFirstChild("ConfirmCloseUI_SPWN") then
+		ParentGui.ConfirmCloseUI_SPWN:Destroy()
+	end
+
+	local function create(class, props, parent)
+		local inst = Instance.new(class)
+		for k, v in pairs(props) do
+			inst[k] = v
+		end
+		inst.Parent = parent
+		return inst
+	end
+
+	local ConfirmGui = create("ScreenGui", {
+		Name = "ConfirmCloseUI_SPWN",
+		ResetOnSpawn = false,
+		DisplayOrder = 9999,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	}, ParentGui)
+
+	create("UIScale", {
+		Scale = UserInputService.TouchEnabled and 1.0 or 1.45
+	}, ConfirmGui)
+
+	local ConfirmFrame = create("Frame", {
+		Name = "MainFrame",
+		Size = UDim2.fromOffset(315, 145),
+		Position = UDim2.fromScale(0.5, 0.5),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BorderSizePixel = 0,
+		Active = true
+	}, ConfirmGui)
+
+	create("UICorner", { CornerRadius = UDim.new(0, 10) }, ConfirmFrame)
+	create("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 2.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, ConfirmFrame)
+
+	local Top = create("Frame", {
+		Size = UDim2.new(1, -20, 0, 82),
+		Position = UDim2.fromOffset(10, 10),
+		BackgroundTransparency = 1
+	}, ConfirmFrame)
+
+	create("ImageLabel", {
+		Size = UDim2.fromOffset(62, 62),
+		Position = UDim2.new(0, 8, 0.5, 0),
+		AnchorPoint = Vector2.new(0, 0.5),
+		BackgroundTransparency = 1,
+		Image = ASSETS.CONFIRM_ICON,
+		ScaleType = Enum.ScaleType.Fit
+	}, Top)
+
+	create("Frame", {
+		Size = UDim2.fromOffset(2, 68),
+		Position = UDim2.new(0, 82, 0.5, 0),
+		AnchorPoint = Vector2.new(0, 0.5),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0
+	}, Top)
+
+	create("TextLabel", {
+		Size = UDim2.new(1, -94, 1, 0),
+		Position = UDim2.fromOffset(92, 0),
+		BackgroundTransparency = 1,
+		Text = "Deseja fechar\no script?",
+		TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.Arcade,
+		TextSize = 22,
+		TextWrapped = true
+	}, Top)
+
+	local function makeButton(name, text, pos, anchor, onClick)
+		local btn = create("TextButton", {
+			Name = name,
+			Size = UDim2.fromOffset(138, 34),
+			Position = pos,
+			AnchorPoint = anchor,
+			BackgroundColor3 = Color3.new(0, 0, 0),
+			BorderSizePixel = 0,
+			Text = text,
+			TextColor3 = Color3.new(1, 1, 1),
+			Font = Enum.Font.Arcade,
+			TextSize = 21,
+			AutoButtonColor = false
+		}, ConfirmFrame)
+
+		create("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+		create("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, btn)
+
+		local function setState(inverted)
+			btn.BackgroundColor3 = inverted and Color3.new(1, 1, 1) or Color3.new(0, 0, 0)
+			btn.TextColor3 = inverted and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
+		end
+
+		btn.MouseButton1Down:Connect(function() setState(true) end)
+		btn.MouseButton1Up:Connect(function() setState(false) end)
+		btn.MouseLeave:Connect(function() setState(false) end)
+		btn.MouseButton1Click:Connect(onClick)
+		return btn
+	end
+
+	makeButton("YesButton", "SIM", UDim2.new(0, 12, 1, -12), Vector2.new(0, 1), function()
+		confirmOpen = false
+		ConfirmGui:Destroy()
+		if respawnConn then
+			respawnConn:Disconnect()
+		end
+		ScreenGui:Destroy()
+	end)
+
+	makeButton("NoButton", "NÃO", UDim2.new(1, -12, 1, -12), Vector2.new(1, 1), function()
+		confirmOpen = false
+		ConfirmGui:Destroy()
+	end)
+
+	-- Drag isolado
+	local dragging, dragInput, dragStart, startPos
+	local uiScale = ConfirmGui:FindFirstChildOfClass("UIScale")
+	local scaleFactor = uiScale and uiScale.Scale or 1
+
+	ConfirmFrame.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging, dragStart, startPos = true, input.Position, ConfirmFrame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then dragging = false end
+			end)
+		end
+	end)
+
+	ConfirmFrame.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = (input.Position - dragStart) / scaleFactor
+			ConfirmFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end)
+end
+
+ToggleBtn.MouseButton1Click:Connect(function()
+	MainFrame.Visible = not MainFrame.Visible
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+	openConfirmCloseUI()
+end)
+
+-- Render inicial
+renderBuilds()
