@@ -191,7 +191,99 @@ local function getEquippedTools()
 	return list
 end
 
--- // LÓGICA DE BUILD (APENAS MÃO) VS INVENTÁRIO (BACKPACK) // --
+-- // CAPTURA DO CONJUNTO DA HOTBAR (SEM DEPENDER DE 1 ITEM SELECIONADO) // --
+local function getHotbarSlotNamesFromGui()
+	local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not playerGui then return nil end
+
+	local backpackGui = playerGui:FindFirstChild("BackpackGui")
+	if not backpackGui then return nil end
+
+	local hotbar = backpackGui:FindFirstChild("Hotbar", true)
+	if not hotbar then return nil end
+
+	local slots = {}
+	for _, child in ipairs(hotbar:GetChildren()) do
+		if child:IsA("GuiObject") then
+			local num = tonumber(child.Name)
+			local toolRef = child:FindFirstChild("ToolName") or child:FindFirstChildWhichIsA("ObjectValue")
+			local label = child:FindFirstChildWhichIsA("TextLabel", true)
+			local nameCandidate = nil
+
+			if toolRef and toolRef:IsA("ObjectValue") and toolRef.Value then
+				nameCandidate = toolRef.Value.Name
+			elseif label and label.Text ~= "" and #label.Text > 1 then
+				nameCandidate = label.Text
+			end
+
+			if nameCandidate and not isToolIgnored(nameCandidate) and not isDeletedTool(nameCandidate) then
+				table.insert(slots, { order = num or 999, name = nameCandidate })
+			end
+		end
+	end
+
+	if #slots == 0 then return nil end
+	table.sort(slots, function(a, b)
+		return a.order < b.order
+	end)
+
+	local names = {}
+	for _, entry in ipairs(slots) do
+		table.insert(names, entry.name)
+	end
+	return names
+end
+
+local function captureHotbarBuildSnapshot()
+	local names = {}
+	local seen = {}
+
+	local guiSlots = getHotbarSlotNamesFromGui()
+	if guiSlots and #guiSlots > 0 then
+		for _, name in ipairs(guiSlots) do
+			local norm = normalizeName(name)
+			if not seen[norm] then
+				seen[norm] = true
+				table.insert(names, name)
+			end
+		end
+		return names
+	end
+
+	-- Fallback: itens na mão + itens visíveis do Backpack na ordem atual (excluindo ignorados/deletados)
+	local char = LocalPlayer.Character
+	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+
+	if char then
+		for _, child in ipairs(char:GetChildren()) do
+			if child:IsA("Tool") and not isToolIgnored(child.Name) and not isDeletedTool(child.Name) then
+				local norm = normalizeName(child.Name)
+				if not seen[norm] then
+					seen[norm] = true
+					table.insert(names, child.Name)
+				end
+			end
+		end
+	end
+
+	if backpack then
+		local bpTools = backpack:GetChildren()
+		local limit = math.min(#bpTools, 9)
+		for i = 1, limit do
+			local child = bpTools[i]
+			if child:IsA("Tool") and not isToolIgnored(child.Name) and not isDeletedTool(child.Name) then
+				local norm = normalizeName(child.Name)
+				if not seen[norm] then
+					seen[norm] = true
+					table.insert(names, child.Name)
+				end
+			end
+		end
+	end
+
+	return names
+end
+
 local function isExcludedFromHand(toolName, excludedSet)
 	local norm = normalizeName(toolName)
 	if (excludedSet and excludedSet[norm]) or isDeletedTool(toolName) or isToolIgnored(toolName) then
@@ -201,24 +293,6 @@ local function isExcludedFromHand(toolName, excludedSet)
 		return true
 	end
 	return false
-end
-
-local function captureBuildSnapshot()
-	local handItems = {}
-	local seen = {}
-
-	local equipped = getEquippedTools()
-	for _, tool in ipairs(equipped) do
-		if not isToolIgnored(tool.Name) then
-			local norm = normalizeName(tool.Name)
-			if not seen[norm] then
-				seen[norm] = true
-				table.insert(handItems, tool.Name)
-			end
-		end
-	end
-
-	return handItems
 end
 
 local activeGuardToken = 0
@@ -344,7 +418,7 @@ local function applyBuild(buildIndex)
 		end
 	end
 
-	-- 1) Remove da mão tudo que NÃO pertence à build selecionada
+	-- 1) Remove da mão tudo que não pertence à build escolhida
 	for _, child in ipairs(character:GetChildren()) do
 		if child:IsA("Tool") then
 			if isDeletedTool(child.Name) then
@@ -355,41 +429,53 @@ local function applyBuild(buildIndex)
 		end
 	end
 
-	-- 2) Busca as Tools da build selecionada (em ordem) no Backpack ou Character e equipa
-	local usedInstances = {}
-	for _, itemName in ipairs(build.items) do
-		local targetNorm = normalizeName(itemName)
-		if not isDeletedTool(itemName) and not isToolIgnored(itemName) then
-			local foundTool = nil
-
-			for _, child in ipairs(character:GetChildren()) do
-				if child:IsA("Tool") and not usedInstances[child] and normalizeName(child.Name) == targetNorm then
-					foundTool = child
-					break
-				end
-			end
-
-			if not foundTool then
-				for _, child in ipairs(backpack:GetChildren()) do
-					if child:IsA("Tool") and not usedInstances[child] and normalizeName(child.Name) == targetNorm then
-						foundTool = child
-						break
-					end
-				end
-			end
-
-			if foundTool then
-				usedInstances[foundTool] = true
-				pcall(function()
-					foundTool.Enabled = true
-					humanoid:EquipTool(foundTool)
-				end)
-				task.wait(0.06)
+	-- 2) Reordena os itens do conjunto da build na frente do Backpack (slots da hotbar)
+	local pool = {}
+	for _, child in ipairs(backpack:GetChildren()) do
+		if child:IsA("Tool") then
+			if isDeletedTool(child.Name) then
+				vaultTool(child)
+			else
+				table.insert(pool, child)
 			end
 		end
 	end
 
-	-- 3) Garante que o restante do Backpack continue intacto como Inventário
+	local used = {}
+	local orderedBuildTools = {}
+	for _, itemName in ipairs(build.items) do
+		local targetNorm = normalizeName(itemName)
+		if not isDeletedTool(itemName) and not isToolIgnored(itemName) then
+			for i, tool in ipairs(pool) do
+				if not used[i] and normalizeName(tool.Name) == targetNorm then
+					used[i] = true
+					table.insert(orderedBuildTools, tool)
+					pcall(function()
+						tool.Enabled = true
+						tool.Parent = nil
+						tool.Parent = backpack
+					end)
+					task.wait(0.01)
+					break
+				end
+			end
+		end
+	end
+
+	-- Deixa o restante do Backpack (Inventário) fora da frente sem embaralhar
+	for i, tool in ipairs(pool) do
+		if not used[i] and tool.Parent ~= backpack then
+			pcall(function() tool.Parent = backpack end)
+		end
+	end
+
+	-- Equipa o primeiro item da build escolhida para refletir a troca visualmente
+	if orderedBuildTools[1] then
+		pcall(function()
+			humanoid:EquipTool(orderedBuildTools[1])
+		end)
+	end
+
 	sweepDeletedTools()
 	guardBuildHand(build.items)
 
@@ -838,7 +924,7 @@ local function renderBuilds()
 		CountLabel.Position = UDim2.new(0, 38, 0, 21)
 		CountLabel.BackgroundTransparency = 1
 		CountLabel.Font = Enum.Font.Arcade
-		CountLabel.Text = count .. (count == 1 and " na mao" or " na mao")
+		CountLabel.Text = count .. (count == 1 and " na barra" or " na barra")
 		CountLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
 		CountLabel.TextSize = 11
 		CountLabel.TextXAlignment = Enum.TextXAlignment.Left
@@ -899,7 +985,7 @@ local function renderBuilds()
 		DeleteBtn.ZIndex = 13
 		DeleteBtn.Parent = Card
 
-DeleteBtn.MouseButton1Click:Connect(function()
+		DeleteBtn.MouseButton1Click:Connect(function()
 			table.remove(Data.builds, buildIndex)
 			if Data.lastBuildIndex == buildIndex then
 				Data.lastBuildIndex = nil
@@ -930,9 +1016,9 @@ saveCorner.Parent = SaveBtn
 addStroke(SaveBtn, 1.6, Color3.fromRGB(255, 255, 255))
 
 SaveBtn.MouseButton1Click:Connect(function()
-	local handItems = captureBuildSnapshot()
-	if #handItems == 0 then
-		SaveBtn.Text = "Sem Item na Mao!"
+	local hotbarItems = captureHotbarBuildSnapshot()
+	if #hotbarItems == 0 then
+		SaveBtn.Text = "Barra Vazia!"
 		task.delay(1.2, function()
 			if SaveBtn and SaveBtn.Parent then
 				SaveBtn.Text = "Salvar Build"
@@ -944,7 +1030,7 @@ SaveBtn.MouseButton1Click:Connect(function()
 	local nextNum = #Data.builds + 1
 	table.insert(Data.builds, {
 		name = "Build " .. nextNum,
-		items = deepCopyList(handItems)
+		items = deepCopyList(hotbarItems)
 	})
 	saveData()
 	renderBuilds()
