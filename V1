@@ -455,7 +455,7 @@ local function getAllTools()
 	return list
 end
 
--- 🔧 CORREÇÃO PRINCIPAL: suporta itens adaptados (sem ToolInstance)
+-- Suporta itens adaptados (sem ToolInstance)
 local function toggleEquipTool(toolData)
 	if not toolData then return end
 
@@ -536,7 +536,6 @@ local function assignToolToSlot(toolData, slotIdx)
 	end
 end
 
--- 🔧 CORREÇÃO: desativa adaptado se estava ativo ao guardar
 local function storeToolInInventory(toolData)
 	if not toolData then return end
 	removeToolFromHotbar(toolData)
@@ -778,7 +777,6 @@ end
 local function clearChildrenButtons(container)
 	for _, c in ipairs(container:GetChildren()) do
 		if c:IsA("TextButton") or c:IsA("ImageButton") then
-			-- só destrói botões que NÃO são ButtonUI customizados registrados
 			local isCustom = false
 			for _, toolData in pairs(Adapter.RegisteredTools) do
 				if toolData.ButtonUI == c then
@@ -841,7 +839,7 @@ refreshUI = function()
 			local keyText = (slotIdx == 10) and "0" or tostring(slotIdx)
 			local toolData = hotbarOrder[slotIdx]
 
-			-- 🔧 Se tem ButtonUI customizado, usa ele
+			-- Se tem ButtonUI customizado, usa ele
 			if toolData and toolData.ButtonUI and toolData.ButtonUI:IsA("GuiObject") then
 				local customBtn = toolData.ButtonUI
 				customBtn.Size = UDim2.new(0, slotPx, 0, slotPx)
@@ -850,34 +848,19 @@ refreshUI = function()
 				customBtn:SetAttribute("SlotIndex", slotIdx)
 				customBtn.Parent = hotbarFrame
 
-				-- número do slot
-				local num = customBtn:FindFirstChild("SlotNumber")
-				if not num then
-					num = Instance.new("TextLabel")
-					num.Name = "SlotNumber"
-					num.Size = UDim2.new(0.3, 0, 0.25, 0)
-					num.Position = UDim2.new(0.06, 0, 0.04, 0)
-					num.BackgroundTransparency = 1
-					num.TextColor3 = Color3.fromRGB(190, 190, 198)
-					num.TextScaled = true
-					num.TextXAlignment = Enum.TextXAlignment.Left
-					num.Parent = customBtn
-					local numC = Instance.new("UITextSizeConstraint")
-					numC.MaxTextSize = 12
-					numC.Parent = num
-				end
-				num.Text = keyText
+				-- Sem número de slot para itens adaptados (evita poluição visual)
 
-				-- 🔧 destaque de ativo para adaptados
-				if not toolData.ToolInstance and toolData.IsEquipped then
-					local existingStroke = customBtn:FindFirstChildOfClass("UIStroke")
-					if existingStroke then
-						existingStroke.Color = Color3.fromRGB(80, 255, 160)
-						existingStroke.Thickness = 3
+				-- Aparência de ativo: leve transparência (sem cor verde)
+				if not toolData.ToolInstance then
+					if toolData.IsEquipped then
+						customBtn.BackgroundTransparency = 0.45
+						customBtn.TextTransparency = 0.2
+					else
+						customBtn.BackgroundTransparency = 0
+						customBtn.TextTransparency = 0
 					end
 				end
 
-				-- conexões (protegidas para não duplicar)
 				if isOpen then
 					customBtn.InputBegan:Connect(function(input)
 						if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -907,10 +890,6 @@ refreshUI = function()
 						st.Transparency = 0
 					elseif tool and tool == equipped then
 						st.Color = Color3.fromRGB(80, 185, 255)
-						st.Thickness = 2.2
-						st.Transparency = 0
-					elseif not tool and toolData.IsEquipped then
-						st.Color = Color3.fromRGB(80, 255, 160)
 						st.Thickness = 2.2
 						st.Transparency = 0
 					end
@@ -961,7 +940,7 @@ refreshUI = function()
 				if q == "" or string.find(string.lower(name), q, 1, true) then
 					order += 1
 
-					-- 🔧 ButtonUI customizado no grid
+					-- ButtonUI customizado no grid
 					if toolData.ButtonUI and toolData.ButtonUI:IsA("GuiObject") then
 						local customBtn = toolData.ButtonUI
 						customBtn.Size = UDim2.new(0, 64, 0, 64)
@@ -989,10 +968,6 @@ refreshUI = function()
 							st.Color = Color3.fromRGB(80, 185, 255)
 							st.Thickness = 2
 							st.Transparency = 0
-						elseif not tool and toolData.IsEquipped then
-							st.Color = Color3.fromRGB(80, 255, 160)
-							st.Thickness = 2
-							st.Transparency = 0
 						end
 
 						btn.InputBegan:Connect(function(input)
@@ -1018,7 +993,7 @@ function Adapter:RegisterTool(toolData)
 	end
 end
 
--- 🔧 compatibilidade com API do adaptador original
+-- compatibilidade com API do adaptador original
 Adapter.MainPanel = invPanel
 function Adapter:RefreshUI()
 	if refreshUI then pcall(refreshUI) end
