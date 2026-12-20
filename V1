@@ -1,6 +1,6 @@
 -- Custom Backpack + Center-Expanding 10-Slot Hotbar + Drag & Drop + Click-to-Move
 -- Integrado com _G.ScriptAdapter + suporte a itens adaptados
--- v5: espelho real do inventário + ocultação total do inventário nativo + respawn
+-- v6: ocultação correta do inventário nativo (sem quebrar toggle) + espelho real + builds
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -10,27 +10,60 @@ local DataStoreService = game:GetService("DataStoreService")
 
 local player = Players.LocalPlayer
 local parent = (typeof(gethui) == "function" and gethui()) or player:WaitForChild("PlayerGui")
+local playerGui = player:WaitForChild("PlayerGui")
 
--- ================= OCULTAR INVENTÁRIO REAL DO ROBLOX =================
+-- ================= OCULTAR INVENTÁRIO REAL (CORRETO) =================
 local function hideNativeInventory()
+	-- desativa somente Backpack (bolsa + hotbar nativa), mantendo o menu do Roblox funcional
 	pcall(function()
 		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, false)
 	end)
-	pcall(function()
-		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
-	end)
+
+	-- oculta visualmente hotbars/inventários nativos criados por jogos (Brookhaven etc.)
+	local containers = { CoreGui, playerGui }
+	for _, container in ipairs(containers) do
+		for _, obj in ipairs(container:GetChildren()) do
+			if obj ~= sg and (obj:IsA("ScreenGui") or obj:IsA("Folder")) then
+				local n = string.lower(obj.Name)
+				if string.find(n, "backpack")
+					or string.find(n, "hotbar")
+					or string.find(n, "inventory")
+					or string.find(n, "toolbar")
+					or string.find(n, "toolhotbar") then
+					pcall(function()
+						obj.Enabled = false
+						obj.Visible = false
+					end)
+				end
+			end
+		end
+	end
 end
 
 local function showNativeInventory()
 	pcall(function()
 		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, true)
 	end)
-	pcall(function()
-		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, true)
-	end)
+	-- reexibe containers nativos que foram ocultados
+	local containers = { CoreGui, playerGui }
+	for _, container in ipairs(containers) do
+		for _, obj in ipairs(container:GetChildren()) do
+			if obj ~= sg and (obj:IsA("ScreenGui") or obj:IsA("Folder")) then
+				local n = string.lower(obj.Name)
+				if string.find(n, "backpack")
+					or string.find(n, "hotbar")
+					or string.find(n, "inventory")
+					or string.find(n, "toolbar")
+					or string.find(n, "toolhotbar") then
+					pcall(function()
+						obj.Enabled = true
+						obj.Visible = true
+					end)
+				end
+			end
+		end
+	end
 end
-
-hideNativeInventory()
 
 -- ================= ADAPTADOR (INFRAESTRUTURA) =================
 _G.ScriptAdapter = _G.ScriptAdapter or {}
@@ -58,23 +91,19 @@ local searchText = ""
 local initialized = false
 local selectedTool = nil
 
--- Drag & Drop
 local draggingTool = nil
 local draggingFromHotbarSlot = nil
 local dragGhost = nil
 local dragStartPos = nil
 local isDraggingMoved = false
 
--- Controle de refresh
 local isRefreshing = false
 local pendingRefresh = false
 
--- Builds
 local builds = {}
 local autoApply = false
 local lastAppliedBuildIndex = nil
 
--- Forward declarations
 local refreshUI
 local destroyDragGhost
 local setOpenState
@@ -91,6 +120,9 @@ sg.ResetOnSpawn = false
 sg.IgnoreGuiInset = true
 sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 sg.Parent = parent
+
+-- aplica ocultação depois que sg já existe
+hideNativeInventory()
 
 local function corner(inst, r)
 	local c = Instance.new("UICorner")
@@ -189,7 +221,6 @@ local function cleanupAll()
 	Adapter.RegisteredTools = {}
 	Adapter.HotbarSlots = table.create(HOTBAR_MAX)
 	_G.ScriptAdapter = nil
-	-- limpa conexões da mochila
 	if _G._bpConns then
 		for _, c in ipairs(_G._bpConns) do
 			pcall(function() c:Disconnect() end)
@@ -200,7 +231,7 @@ local function cleanupAll()
 end
 
 local function openConfirmCloseModal()
-	local modalParent = (pcall(function() return CoreGui.Name end) and CoreGui) or player:WaitForChild("PlayerGui")
+	local modalParent = (pcall(function() return CoreGui.Name end) and CoreGui) or playerGui
 	local existing = modalParent:FindFirstChild("ConfirmCloseUI_SPWN")
 	if existing then
 		existing:Destroy()
@@ -510,12 +541,11 @@ invPad.Parent = invScroll
 
 local gridLayout = Instance.new("UIGridLayout")
 gridLayout.CellSize = UDim2.new(0, 64, 0, 64)
-gridLayout.CellPadding = UDim.new(0, 8, 0, 8)
+gridLayout.CellPadding = UDim2.new(0, 8, 0, 8)
 gridLayout.FillDirectionMaxCells = 9
 gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 gridLayout.Parent = invScroll
 
--- Hotbar expansível
 local hotbarFrame = Instance.new("Frame")
 hotbarFrame.Name = "HotbarFrame"
 hotbarFrame.Size = UDim2.new(0, 240, 0, 78)
@@ -710,7 +740,6 @@ saveBuildBtn.TextSize = 14
 saveBuildBtn.AutoButtonColor = false
 saveBuildBtn.Parent = buildsPanel
 
--- drag do painel de builds
 do
 	local d, di, ds, sp
 	bpHeader.InputBegan:Connect(function(input)
@@ -1795,6 +1824,7 @@ local function ConectarMochilaNativa()
 		end
 		ConectarCharacter(char)
 		ConectarMochilaNativa()
+		hideNativeInventory()
 		if refreshUI then pcall(refreshUI) end
 		if autoApply and lastAppliedBuildIndex and builds[lastAppliedBuildIndex] then
 			task.wait(0.3)
