@@ -1,6 +1,6 @@
 -- Custom Backpack + Center-Expanding 10-Slot Hotbar + Drag & Drop + Click-to-Move
--- Integrado com _G.ScriptAdapter (sistema do adaptador) + suporte a itens adaptados
--- v4: PROJECT Inventory Organizer compacto + botão de config sem obstrução
+-- Integrado com _G.ScriptAdapter + suporte a itens adaptados
+-- v5: espelho real do inventário + ocultação total do inventário nativo + respawn
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -11,9 +11,26 @@ local DataStoreService = game:GetService("DataStoreService")
 local player = Players.LocalPlayer
 local parent = (typeof(gethui) == "function" and gethui()) or player:WaitForChild("PlayerGui")
 
-pcall(function()
-	StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, false)
-end)
+-- ================= OCULTAR INVENTÁRIO REAL DO ROBLOX =================
+local function hideNativeInventory()
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, false)
+	end)
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
+	end)
+end
+
+local function showNativeInventory()
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, true)
+	end)
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, true)
+	end)
+end
+
+hideNativeInventory()
 
 -- ================= ADAPTADOR (INFRAESTRUTURA) =================
 _G.ScriptAdapter = _G.ScriptAdapter or {}
@@ -64,6 +81,8 @@ local setOpenState
 local openBuildsPanel
 local refreshBuildsUI
 local applyBuild
+local UnregisterTool
+local isToolStillReal
 
 -- ================= UI =================
 local sg = Instance.new("ScreenGui")
@@ -170,9 +189,14 @@ local function cleanupAll()
 	Adapter.RegisteredTools = {}
 	Adapter.HotbarSlots = table.create(HOTBAR_MAX)
 	_G.ScriptAdapter = nil
-	pcall(function()
-		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, true)
-	end)
+	-- limpa conexões da mochila
+	if _G._bpConns then
+		for _, c in ipairs(_G._bpConns) do
+			pcall(function() c:Disconnect() end)
+		end
+		_G._bpConns = nil
+	end
+	showNativeInventory()
 end
 
 local function openConfirmCloseModal()
@@ -431,7 +455,6 @@ invPanel.Parent = sg
 corner(invPanel, 10)
 stroke(invPanel, Color3.fromRGB(185, 185, 190), 1.4, 0.25)
 
--- 🔧 Barra de pesquisa afastada para a esquerda (0.27 de largura, posição 0.86)
 local searchBox = Instance.new("TextBox")
 searchBox.Name = "SearchBox"
 searchBox.Size = UDim2.new(0.27, 0, 0.14, 0)
@@ -454,7 +477,6 @@ searchPad.PaddingLeft = UDim.new(0, 10)
 searchPad.PaddingRight = UDim.new(0, 10)
 searchPad.Parent = searchBox
 
--- 🔧 Botão de configuração posicionado à direita, sem obstrução
 local configBtn = Instance.new("ImageButton")
 configBtn.Name = "BuildsConfigButton"
 configBtn.Size = UDim2.new(0, 32, 0, 32)
@@ -488,7 +510,7 @@ invPad.Parent = invScroll
 
 local gridLayout = Instance.new("UIGridLayout")
 gridLayout.CellSize = UDim2.new(0, 64, 0, 64)
-gridLayout.CellPadding = UDim2.new(0, 8, 0, 8)
+gridLayout.CellPadding = UDim.new(0, 8, 0, 8)
 gridLayout.FillDirectionMaxCells = 9
 gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 gridLayout.Parent = invScroll
@@ -533,7 +555,6 @@ buildsPanel.ZIndex = 80
 buildsPanel.Parent = sg
 stroke(buildsPanel, Color3.fromRGB(255, 255, 255), 1.5, 0)
 
--- 🔧 Escala adaptativa (compacto no mobile, confortável no PC)
 local buildsScale = Instance.new("UIScale")
 buildsScale.Scale = UserInputService.TouchEnabled and 0.78 or 0.95
 buildsScale.Parent = buildsPanel
@@ -1034,15 +1055,55 @@ local function getEquippedTool()
 	return nil
 end
 
+isToolStillReal = function(tool)
+	if not tool then return false end
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	local char = player.Character
+	return (backpack and tool.Parent == backpack) or (char and tool.Parent == char)
+end
+
 local function getAllTools()
 	local list = {}
 	for _, toolData in pairs(Adapter.RegisteredTools) do
-		table.insert(list, toolData)
+		if toolData.ToolInstance then
+			if isToolStillReal(toolData.ToolInstance) then
+				table.insert(list, toolData)
+			end
+		else
+			table.insert(list, toolData)
+		end
 	end
 	table.sort(list, function(a, b)
 		return string.lower(a.ToolInstance and a.ToolInstance.Name or a.Id) < string.lower(b.ToolInstance and b.ToolInstance.Name or b.Id)
 	end)
 	return list
+end
+
+UnregisterTool = function(toolData)
+	if not toolData then return end
+	if not toolData.ToolInstance and toolData.IsEquipped then
+		toolData.IsEquipped = false
+		if toolData.OnUnequip then pcall(toolData.OnUnequip) end
+	end
+	for i = 1, HOTBAR_MAX do
+		if hotbarOrder[i] == toolData then
+			hotbarOrder[i] = nil
+		end
+	end
+	hiddenFromHotbar[toolData] = nil
+	if selectedTool == toolData then
+		selectedTool = nil
+	end
+	for _, build in ipairs(builds) do
+		if build._pending then
+			for slotIdx, saved in pairs(build._pending) do
+				if saved.id == toolData.Id or saved.name == (toolData.ToolInstance and toolData.ToolInstance.Name) then
+					build._pending[slotIdx] = nil
+				end
+			end
+		end
+	end
+	Adapter.RegisteredTools[toolData.Id] = nil
 end
 
 local function toggleEquipTool(toolData)
@@ -1071,7 +1132,11 @@ local function toggleEquipTool(toolData)
 	end
 
 	local tool = toolData.ToolInstance
-	if not tool.Parent then return end
+	if not isToolStillReal(tool) then
+		UnregisterTool(toolData)
+		if refreshUI then pcall(refreshUI) end
+		return
+	end
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not hum then return end
@@ -1148,7 +1213,15 @@ local function syncHotbar()
 	local tools = getAllTools()
 	local present = {}
 	for _, t in ipairs(tools) do
-		present[t] = true
+		if t.ToolInstance then
+			if isToolStillReal(t.ToolInstance) then
+				present[t] = true
+			else
+				UnregisterTool(t)
+			end
+		else
+			present[t] = true
+		end
 	end
 
 	for i = 1, HOTBAR_MAX do
@@ -1615,7 +1688,12 @@ local function RegistrarToolNativa(tool)
 	if not tool:IsA("Tool") then return end
 
 	local toolId = "Brookhaven_" .. tool.Name
-	if Adapter.RegisteredTools[toolId] then return end
+	local existing = Adapter.RegisteredTools[toolId]
+	if existing and existing.ToolInstance == tool then return end
+
+	if existing then
+		UnregisterTool(existing)
+	end
 
 	local toolData = {
 		Id = toolId,
@@ -1636,13 +1714,47 @@ local function RegistrarToolNativa(tool)
 	}
 
 	Adapter:RegisterTool(toolData)
+
+	tool.AncestryChanged:Connect(function()
+		if not isToolStillReal(tool) then
+			task.wait(0.05)
+			if not isToolStillReal(tool) then
+				UnregisterTool(toolData)
+				if refreshUI then pcall(refreshUI) end
+			end
+		end
+	end)
 end
 
 local function ConectarMochilaNativa()
 	local backpack = player:FindFirstChildOfClass("Backpack") or player:WaitForChild("Backpack", 10)
 	if not backpack then return end
 
-	backpack.ChildAdded:Connect(RegistrarToolNativa)
+	if _G._bpConns then
+		for _, c in ipairs(_G._bpConns) do
+			pcall(function() c:Disconnect() end)
+		end
+	end
+	_G._bpConns = {}
+
+	table.insert(_G._bpConns, backpack.ChildAdded:Connect(function(item)
+		if item:IsA("Tool") then RegistrarToolNativa(item) end
+	end))
+	table.insert(_G._bpConns, backpack.ChildRemoved:Connect(function(item)
+		if item:IsA("Tool") then
+			task.wait(0.05)
+			if not isToolStillReal(item) then
+				for _, td in pairs(Adapter.RegisteredTools) do
+					if td.ToolInstance == item then
+						UnregisterTool(td)
+						break
+					end
+				end
+				if refreshUI then pcall(refreshUI) end
+			end
+		end
+	end))
+
 	for _, item in ipairs(backpack:GetChildren()) do
 		RegistrarToolNativa(item)
 	end
@@ -1650,8 +1762,20 @@ local function ConectarMochilaNativa()
 	local function ConectarCharacter(char)
 		if not char then return end
 		char.ChildAdded:Connect(function(child)
+			if child:IsA("Tool") then RegistrarToolNativa(child) end
+		end)
+		char.ChildRemoved:Connect(function(child)
 			if child:IsA("Tool") then
-				RegistrarToolNativa(child)
+				task.wait(0.05)
+				if not isToolStillReal(child) then
+					for _, td in pairs(Adapter.RegisteredTools) do
+						if td.ToolInstance == child then
+							UnregisterTool(td)
+							break
+						end
+					end
+					if refreshUI then pcall(refreshUI) end
+				end
 			end
 		end)
 		for _, child in ipairs(char:GetChildren()) do
@@ -1664,6 +1788,11 @@ local function ConectarMochilaNativa()
 	if player.Character then ConectarCharacter(player.Character) end
 	player.CharacterAdded:Connect(function(char)
 		task.wait(0.2)
+		for _, td in pairs(Adapter.RegisteredTools) do
+			if td.ToolInstance and not isToolStillReal(td.ToolInstance) then
+				UnregisterTool(td)
+			end
+		end
 		ConectarCharacter(char)
 		ConectarMochilaNativa()
 		if refreshUI then pcall(refreshUI) end
@@ -1724,3 +1853,15 @@ end
 Adapter.Queue = {}
 
 pcall(refreshUI)
+
+-- ================= REAPLICAR OCULTAÇÃO PERIODICAMENTE =================
+task.spawn(function()
+	while true do
+		task.wait(0.5)
+		if sg and sg.Parent then
+			hideNativeInventory()
+		else
+			break
+		end
+	end
+end)
