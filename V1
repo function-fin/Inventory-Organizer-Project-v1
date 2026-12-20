@@ -1,11 +1,12 @@
 -- Custom Backpack + Center-Expanding 10-Slot Hotbar + Drag & Drop + Click-to-Move
 -- Integrado com _G.ScriptAdapter (sistema do adaptador) + suporte a itens adaptados
--- v2: conexões gerenciadas (sem duplicação) + refresh otimizado (sem lag)
+-- v3: PROJECT Inventory Organizer (Salvar/Aplicar/Editar/Excluir Builds + Auto Aplicar)
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local CoreGui = game:GetService("CoreGui")
+local DataStoreService = game:GetService("DataStoreService")
 
 local player = Players.LocalPlayer
 local parent = (typeof(gethui) == "function" and gethui()) or player:WaitForChild("PlayerGui")
@@ -47,14 +48,22 @@ local dragGhost = nil
 local dragStartPos = nil
 local isDraggingMoved = false
 
--- 🔧 Controle de refresh (evita refresh em cascata)
+-- Controle de refresh (evita refresh em cascata)
 local isRefreshing = false
 local pendingRefresh = false
+
+-- Builds
+local builds = {} -- { [1] = { name = "...", slots = { [slot] = { id = "...", name = "..." } } } }
+local autoApply = false
+local lastAppliedBuildIndex = nil
 
 -- Forward declarations
 local refreshUI
 local destroyDragGhost
 local setOpenState
+local openBuildsPanel
+local refreshBuildsUI
+local applyBuild
 
 -- ================= UI =================
 local sg = Instance.new("ScreenGui")
@@ -81,6 +90,51 @@ local function stroke(inst, color, thickness, transparency)
 	return s
 end
 
+-- ================= PERSISTÊNCIA DE BUILDS =================
+local STORE_NAME = "ProjectInventoryBuilds_v1"
+local dataStore = nil
+local storeOk, storeObj = pcall(function()
+	return DataStoreService:GetDataStore(STORE_NAME)
+end)
+if storeOk then dataStore = storeObj end
+
+local function loadBuilds()
+	if dataStore then
+		local ok, data = pcall(function()
+			return dataStore:GetAsync("u_" .. tostring(player.UserId))
+		end)
+		if ok and type(data) == "table" then
+			builds = data.builds or {}
+			autoApply = data.autoApply == true
+			lastAppliedBuildIndex = data.lastApplied
+			return
+		end
+	end
+	-- fallback local
+	if _G.ProjectInventoryBuilds then
+		builds = _G.ProjectInventoryBuilds.builds or {}
+		autoApply = _G.ProjectInventoryBuilds.autoApply == true
+		lastAppliedBuildIndex = _G.ProjectInventoryBuilds.lastApplied
+	end
+end
+
+local function saveBuilds()
+	if dataStore then
+		pcall(function()
+			dataStore:SetAsync("u_" .. tostring(player.UserId), {
+				builds = builds,
+				autoApply = autoApply,
+				lastApplied = lastAppliedBuildIndex,
+			})
+		end)
+	end
+	_G.ProjectInventoryBuilds = {
+		builds = builds,
+		autoApply = autoApply,
+		lastApplied = lastAppliedBuildIndex,
+	}
+end
+
 -- ================= MODAL CONFIRMAR FECHAR SCRIPT =================
 local confirmGui = nil
 local function cleanupAll()
@@ -92,7 +146,6 @@ local function cleanupAll()
 		sg:Destroy()
 	end
 	for _, toolData in pairs(Adapter.RegisteredTools) do
-		-- 🔧 desconecta conexões gerenciadas
 		if toolData._hotbarConns then
 			for _, conn in ipairs(toolData._hotbarConns) do
 				if conn then pcall(function() conn:Disconnect() end) end
@@ -265,6 +318,92 @@ local function openConfirmCloseModal()
 	end)
 end
 
+-- ================= MODAL NOMEAR / EDITAR BUILD =================
+local nameModal = nil
+local function openNameModal(titleText, initialText, onConfirm)
+	if nameModal and nameModal.Parent then
+		nameModal:Destroy()
+	end
+
+	local modalGui = Instance.new("ScreenGui")
+	modalGui.Name = "BuildNameModal"
+	modalGui.ResetOnSpawn = false
+	modalGui.DisplayOrder = 120
+	modalGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	modalGui.Parent = sg
+	nameModal = modalGui
+
+	local bg = Instance.new("Frame")
+	bg.Size = UDim2.fromOffset(300, 130)
+	bg.Position = UDim2.fromScale(0.5, 0.5)
+	bg.AnchorPoint = Vector2.new(0.5, 0.5)
+	bg.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+	bg.BorderSizePixel = 0
+	bg.Parent = modalGui
+	corner(bg, 4)
+	stroke(bg, Color3.fromRGB(255, 255, 255), 2, 0)
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -20, 0, 30)
+	title.Position = UDim2.fromOffset(10, 8)
+	title.BackgroundTransparency = 1
+	title.Text = titleText
+	title.TextColor3 = Color3.fromRGB(255, 255, 255)
+	title.Font = Enum.Font.Arcade
+	title.TextSize = 16
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = bg
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(1, -20, 0, 30)
+	box.Position = UDim2.fromOffset(10, 44)
+	box.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	box.BorderSizePixel = 0
+	box.Text = initialText or ""
+	box.PlaceholderText = "Nome da build..."
+	box.PlaceholderColor3 = Color3.fromRGB(120, 120, 120)
+	box.TextColor3 = Color3.fromRGB(255, 255, 255)
+	box.Font = Enum.Font.Arcade
+	box.TextSize = 15
+	box.ClearTextOnFocus = false
+	box.Parent = bg
+	corner(box, 3)
+	stroke(box, Color3.fromRGB(180, 180, 180), 1, 0.4)
+
+	local function makeBtn(text, pos, anchor, onClick)
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.fromOffset(120, 28)
+		b.Position = pos
+		b.AnchorPoint = anchor
+		b.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+		b.BorderSizePixel = 0
+		b.Text = text
+		b.TextColor3 = Color3.fromRGB(255, 255, 255)
+		b.Font = Enum.Font.Arcade
+		b.TextSize = 15
+		b.AutoButtonColor = false
+		b.Parent = bg
+		corner(b, 3)
+		stroke(b, Color3.fromRGB(255, 255, 255), 1.5, 0)
+		b.MouseButton1Click:Connect(onClick)
+		return b
+	end
+
+	makeBtn("CANCELAR", UDim2.new(0, 10, 1, -8), Vector2.new(0, 1), function()
+		modalGui:Destroy()
+		if nameModal == modalGui then nameModal = nil end
+	end)
+
+	makeBtn("SALVAR", UDim2.new(1, -10, 1, -8), Vector2.new(1, 1), function()
+		local txt = box.Text
+		if txt and string.gsub(txt, "%s", "") ~= "" then
+			onConfirm(txt)
+		end
+		modalGui:Destroy()
+		if nameModal == modalGui then nameModal = nil end
+	end)
+end
+
 -- ================= BOTÃO EXTERNO =================
 local toggleBtn = Instance.new("ImageButton")
 toggleBtn.Name = "BackpackToggle"
@@ -296,7 +435,7 @@ stroke(invPanel, Color3.fromRGB(185, 185, 190), 1.4, 0.25)
 local searchBox = Instance.new("TextBox")
 searchBox.Name = "SearchBox"
 searchBox.Size = UDim2.new(0.31, 0, 0.14, 0)
-searchBox.Position = UDim2.new(0.975, 0, 0.05, 0)
+searchBox.Position = UDim2.new(0.955, 0, 0.05, 0)
 searchBox.AnchorPoint = Vector2.new(1, 0)
 searchBox.BackgroundColor3 = Color3.fromRGB(58, 58, 61)
 searchBox.TextColor3 = Color3.fromRGB(235, 235, 240)
@@ -314,6 +453,20 @@ local searchPad = Instance.new("UIPadding")
 searchPad.PaddingLeft = UDim.new(0, 10)
 searchPad.PaddingRight = UDim.new(0, 10)
 searchPad.Parent = searchBox
+
+-- 🔧 Botão de configuração (engrenagem) ao lado da barra de pesquisa
+local configBtn = Instance.new("ImageButton")
+configBtn.Name = "BuildsConfigButton"
+configBtn.Size = UDim2.new(0, 34, 0, 34)
+configBtn.Position = UDim2.new(0.975, 0, 0.05, 0)
+configBtn.AnchorPoint = Vector2.new(1, 0)
+configBtn.BackgroundTransparency = 1
+configBtn.BorderSizePixel = 0
+configBtn.Image = "rbxassetid://84661671431650"
+configBtn.ScaleType = Enum.ScaleType.Fit
+configBtn.AutoButtonColor = false
+configBtn.Active = true
+configBtn.Parent = invPanel
 
 local invScroll = Instance.new("ScrollingFrame")
 invScroll.Name = "InventoryGrid"
@@ -366,7 +519,432 @@ hotbarList.Padding = UDim.new(0, 7)
 hotbarList.SortOrder = Enum.SortOrder.LayoutOrder
 hotbarList.Parent = hotbarFrame
 
--- Controle do botão externo
+-- ================= PAINEL PROJECT INVENTORY ORGANIZER =================
+local buildsPanel = Instance.new("Frame")
+buildsPanel.Name = "ProjectInventoryOrganizer"
+buildsPanel.Size = UDim2.fromOffset(320, 460)
+buildsPanel.Position = UDim2.fromScale(0.5, 0.5)
+buildsPanel.AnchorPoint = Vector2.new(0.5, 0.5)
+buildsPanel.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+buildsPanel.BorderSizePixel = 0
+buildsPanel.Visible = false
+buildsPanel.Active = true
+buildsPanel.ZIndex = 80
+buildsPanel.Parent = sg
+stroke(buildsPanel, Color3.fromRGB(255, 255, 255), 1.5, 0)
+
+-- cabeçalho
+local bpHeader = Instance.new("Frame")
+bpHeader.Size = UDim2.new(1, 0, 0, 64)
+bpHeader.Position = UDim2.new(0, 0, 0, 0)
+bpHeader.BackgroundTransparency = 1
+bpHeader.Parent = buildsPanel
+
+local sunIcon = Instance.new("ImageLabel")
+sunIcon.Size = UDim2.fromOffset(38, 38)
+sunIcon.Position = UDim2.fromOffset(12, 12)
+sunIcon.BackgroundTransparency = 1
+sunIcon.Image = "rbxassetid://77667780640343"
+sunIcon.ScaleType = Enum.ScaleType.Fit
+sunIcon.Parent = bpHeader
+
+local bpTitle = Instance.new("TextLabel")
+bpTitle.Size = UDim2.new(0, 180, 0, 20)
+bpTitle.Position = UDim2.fromOffset(58, 12)
+bpTitle.BackgroundTransparency = 1
+bpTitle.Text = "PROJECT"
+bpTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+bpTitle.Font = Enum.Font.Arcade
+bpTitle.TextSize = 20
+bpTitle.TextXAlignment = Enum.TextXAlignment.Left
+bpTitle.Parent = bpHeader
+
+local bpSubtitle = Instance.new("TextLabel")
+bpSubtitle.Size = UDim2.new(0, 200, 0, 14)
+bpSubtitle.Position = UDim2.fromOffset(58, 34)
+bpSubtitle.BackgroundTransparency = 1
+bpSubtitle.Text = "Inventory Organizer"
+bpSubtitle.TextColor3 = Color3.fromRGB(190, 190, 190)
+bpSubtitle.Font = Enum.Font.Arcade
+bpSubtitle.TextSize = 11
+bpSubtitle.TextXAlignment = Enum.TextXAlignment.Left
+bpSubtitle.Parent = bpHeader
+
+local bpClose = Instance.new("ImageButton")
+bpClose.Size = UDim2.fromOffset(24, 24)
+bpClose.Position = UDim2.new(1, -14, 0, 16)
+bpClose.AnchorPoint = Vector2.new(1, 0)
+bpClose.BackgroundTransparency = 1
+bpClose.Image = "rbxassetid://78774633521849"
+bpClose.ScaleType = Enum.ScaleType.Fit
+bpClose.AutoButtonColor = false
+bpClose.Parent = bpHeader
+
+local bpHeaderLine = Instance.new("Frame")
+bpHeaderLine.Size = UDim2.new(1, -20, 0, 1)
+bpHeaderLine.Position = UDim2.fromOffset(10, 64)
+bpHeaderLine.BackgroundColor3 = Color3.fromRGB(70, 70, 70)
+bpHeaderLine.BorderSizePixel = 0
+bpHeaderLine.Parent = buildsPanel
+
+-- linha Builds + Auto Aplicar
+local buildsLabel = Instance.new("TextLabel")
+buildsLabel.Size = UDim2.new(0, 120, 0, 26)
+buildsLabel.Position = UDim2.fromOffset(12, 74)
+buildsLabel.BackgroundTransparency = 1
+buildsLabel.Text = "Builds"
+buildsLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+buildsLabel.Font = Enum.Font.Arcade
+buildsLabel.TextSize = 20
+buildsLabel.TextXAlignment = Enum.TextXAlignment.Left
+buildsLabel.Parent = buildsPanel
+
+local autoLabel = Instance.new("TextLabel")
+autoLabel.Size = UDim2.new(0, 90, 0, 20)
+autoLabel.Position = UDim2.new(1, -58, 0, 78)
+autoLabel.AnchorPoint = Vector2.new(1, 0)
+autoLabel.BackgroundTransparency = 1
+autoLabel.Text = "Auto Aplicar"
+autoLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+autoLabel.Font = Enum.Font.Arcade
+autoLabel.TextSize = 12
+autoLabel.TextXAlignment = Enum.TextXAlignment.Right
+autoLabel.Parent = buildsPanel
+
+local autoToggle = Instance.new("TextButton")
+autoToggle.Size = UDim2.fromOffset(38, 18)
+autoToggle.Position = UDim2.new(1, -12, 0, 80)
+autoToggle.AnchorPoint = Vector2.new(1, 0)
+autoToggle.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+autoToggle.BorderSizePixel = 0
+autoToggle.Text = ""
+autoToggle.AutoButtonColor = false
+autoToggle.Parent = buildsPanel
+corner(autoToggle, 9)
+stroke(autoToggle, Color3.fromRGB(180, 180, 180), 1.2, 0.2)
+
+local autoKnob = Instance.new("Frame")
+autoKnob.Size = UDim2.fromOffset(14, 14)
+autoKnob.Position = UDim2.fromOffset(2, 2)
+autoKnob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+autoKnob.BorderSizePixel = 0
+autoKnob.Parent = autoToggle
+corner(autoKnob, 7)
+
+local function updateAutoToggle()
+	if autoApply then
+		autoKnob.Position = UDim2.new(1, -16, 0, 2)
+		autoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+	else
+		autoKnob.Position = UDim2.fromOffset(2, 2)
+		autoToggle.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	end
+end
+
+autoToggle.MouseButton1Click:Connect(function()
+	autoApply = not autoApply
+	updateAutoToggle()
+	saveBuilds()
+	if autoApply and lastAppliedBuildIndex and builds[lastAppliedBuildIndex] then
+		applyBuild(lastAppliedBuildIndex)
+	end
+end)
+
+local buildsLine = Instance.new("Frame")
+buildsLine.Size = UDim2.new(1, -20, 0, 1)
+buildsLine.Position = UDim2.fromOffset(10, 106)
+buildsLine.BackgroundColor3 = Color3.fromRGB(70, 70, 70)
+buildsLine.BorderSizePixel = 0
+buildsLine.Parent = buildsPanel
+
+-- lista scrollável de builds
+local buildsScroll = Instance.new("ScrollingFrame")
+buildsScroll.Name = "BuildsList"
+buildsScroll.Size = UDim2.new(1, -20, 1, -182)
+buildsScroll.Position = UDim2.fromOffset(10, 112)
+buildsScroll.BackgroundTransparency = 1
+buildsScroll.BorderSizePixel = 0
+buildsScroll.ScrollBarThickness = 3
+buildsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+buildsScroll.Parent = buildsPanel
+
+local buildsListLayout = Instance.new("UIListLayout")
+buildsListLayout.FillDirection = Enum.FillDirection.Vertical
+buildsListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+buildsListLayout.Padding = UDim.new(0, 2)
+buildsListLayout.Parent = buildsScroll
+
+-- botão salvar build
+local saveBuildBtn = Instance.new("TextButton")
+saveBuildBtn.Size = UDim2.new(1, -24, 0, 38)
+saveBuildBtn.Position = UDim2.new(0.5, 0, 1, -12)
+saveBuildBtn.AnchorPoint = Vector2.new(0.5, 1)
+saveBuildBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+saveBuildBtn.BorderSizePixel = 0
+saveBuildBtn.Text = "+ Salvar Build"
+saveBuildBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
+saveBuildBtn.Font = Enum.Font.Arcade
+saveBuildBtn.TextSize = 18
+saveBuildBtn.AutoButtonColor = false
+saveBuildBtn.Parent = buildsPanel
+
+-- drag do painel de builds
+do
+	local d, di, ds, sp
+	bpHeader.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			d, ds, sp = true, input.Position, buildsPanel.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then d = false end
+			end)
+		end
+	end)
+	bpHeader.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			di = input
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if input == di and d then
+			local delta = input.Position - ds
+			buildsPanel.Position = UDim2.new(sp.X.Scale, sp.X.Offset + delta.X, sp.Y.Scale, sp.Y.Offset + delta.Y)
+		end
+	end)
+end
+
+-- ================= FUNÇÕES DE BUILD =================
+local function getToolIdentifier(toolData)
+	if not toolData then return nil end
+	return toolData.Id
+end
+
+local function findToolDataByIdentifier(id)
+	if not id then return nil end
+	if Adapter.RegisteredTools[id] then
+		return Adapter.RegisteredTools[id]
+	end
+	-- fallback por nome (tools físicas)
+	for _, td in pairs(Adapter.RegisteredTools) do
+		if td.ToolInstance and td.ToolInstance.Name == id then
+			return td
+		end
+	end
+	return nil
+end
+
+-- captura a hotbar atual em formato de build
+local function captureCurrentBuild()
+	local slots = {}
+	local count = 0
+	for i = 1, HOTBAR_MAX do
+		local td = hotbarOrder[i]
+		if td then
+			count += 1
+			slots[i] = {
+				id = getToolIdentifier(td),
+				name = td.ToolInstance and td.ToolInstance.Name or td.Id,
+			}
+		end
+	end
+	return { slots = slots, count = count }
+end
+
+applyBuild = function(index)
+	local build = builds[index]
+	if not build or not build.slots then return end
+
+	-- guarda os itens atuais e desativa adaptados ativos
+	for i = 1, HOTBAR_MAX do
+		local td = hotbarOrder[i]
+		if td then
+			if not td.ToolInstance and td.IsEquipped then
+				td.IsEquipped = false
+				if td.OnUnequip then pcall(td.OnUnequip) end
+			end
+		end
+	end
+
+	-- limpa a hotbar atual
+	for i = 1, HOTBAR_MAX do
+		hotbarOrder[i] = nil
+	end
+	hiddenFromHotbar = {}
+
+	-- aplica os slots salvos
+	for slotIdx, saved in pairs(build.slots) do
+		local td = findToolDataByIdentifier(saved.id) or findToolDataByIdentifier(saved.name)
+		if td then
+			hotbarOrder[slotIdx] = td
+			hiddenFromHotbar[td] = nil
+		else
+			-- item ainda não carregado: guarda pendente para quando chegar
+			build._pending = build._pending or {}
+			build._pending[slotIdx] = saved
+		end
+	end
+
+	lastAppliedBuildIndex = index
+	saveBuilds()
+	if refreshUI then pcall(refreshUI) end
+end
+
+-- verifica itens pendentes quando novos tools são registrados
+local function tryApplyPendingForCurrentBuild()
+	if not lastAppliedBuildIndex then return end
+	local build = builds[lastAppliedBuildIndex]
+	if not build or not build._pending then return end
+
+	local anyApplied = false
+	for slotIdx, saved in pairs(build._pending) do
+		local td = findToolDataByIdentifier(saved.id) or findToolDataByIdentifier(saved.name)
+		if td then
+			hotbarOrder[slotIdx] = td
+			hiddenFromHotbar[td] = nil
+			build._pending[slotIdx] = nil
+			anyApplied = true
+		end
+	end
+	if anyApplied and refreshUI then pcall(refreshUI) end
+end
+
+refreshBuildsUI = function()
+	for _, c in ipairs(buildsScroll:GetChildren()) do
+		if c:IsA("Frame") or c:IsA("TextButton") or c:IsA("ImageButton") then
+			c:Destroy()
+		end
+	end
+
+	local order = 0
+	for idx, build in ipairs(builds) do
+		order += 1
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -4, 0, 54)
+		row.BackgroundTransparency = 1
+		row.LayoutOrder = order
+		row.Parent = buildsScroll
+
+		local nameLbl = Instance.new("TextLabel")
+		nameLbl.Size = UDim2.new(0, 150, 0, 20)
+		nameLbl.Position = UDim2.fromOffset(4, 6)
+		nameLbl.BackgroundTransparency = 1
+		nameLbl.Text = build.name or ("Build " .. idx)
+		nameLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+		nameLbl.Font = Enum.Font.Arcade
+		nameLbl.TextSize = 16
+		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+		nameLbl.Parent = row
+
+		local countLbl = Instance.new("TextLabel")
+		countLbl.Size = UDim2.new(0, 150, 0, 14)
+		countLbl.Position = UDim2.fromOffset(4, 26)
+		countLbl.BackgroundTransparency = 1
+		countLbl.Text = tostring(build.count or 0) .. " itens"
+		countLbl.TextColor3 = Color3.fromRGB(170, 170, 170)
+		countLbl.Font = Enum.Font.Arcade
+		countLbl.TextSize = 11
+		countLbl.TextXAlignment = Enum.TextXAlignment.Left
+		countLbl.Parent = row
+
+		local applyBtn = Instance.new("TextButton")
+		applyBtn.Size = UDim2.fromOffset(72, 28)
+		applyBtn.Position = UDim2.new(1, -118, 0.5, 0)
+		applyBtn.AnchorPoint = Vector2.new(1, 0.5)
+		applyBtn.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+		applyBtn.BorderSizePixel = 0
+		applyBtn.Text = "Aplicar"
+		applyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		applyBtn.Font = Enum.Font.Arcade
+		applyBtn.TextSize = 13
+		applyBtn.AutoButtonColor = false
+		applyBtn.Parent = row
+		stroke(applyBtn, Color3.fromRGB(255, 255, 255), 1.5, 0)
+
+		applyBtn.MouseButton1Click:Connect(function()
+			applyBuild(idx)
+		end)
+
+		local editBtn = Instance.new("ImageButton")
+		editBtn.Size = UDim2.fromOffset(20, 20)
+		editBtn.Position = UDim2.new(1, -38, 0.5, 0)
+		editBtn.AnchorPoint = Vector2.new(1, 0.5)
+		editBtn.BackgroundTransparency = 1
+		editBtn.Image = "rbxassetid://105157650009654"
+		editBtn.ScaleType = Enum.ScaleType.Fit
+		editBtn.AutoButtonColor = false
+		editBtn.Parent = row
+
+		editBtn.MouseButton1Click:Connect(function()
+			openNameModal("EDITAR NOME", build.name or "", function(newName)
+				build.name = newName
+				saveBuilds()
+				refreshBuildsUI()
+			end)
+		end)
+
+		local delBtn = Instance.new("ImageButton")
+		delBtn.Size = UDim2.fromOffset(20, 20)
+		delBtn.Position = UDim2.new(1, -10, 0.5, 0)
+		delBtn.AnchorPoint = Vector2.new(1, 0.5)
+		delBtn.BackgroundTransparency = 1
+		delBtn.Image = "rbxassetid://78774633521849"
+		delBtn.ScaleType = Enum.ScaleType.Fit
+		delBtn.AutoButtonColor = false
+		delBtn.Parent = row
+
+		delBtn.MouseButton1Click:Connect(function()
+			table.remove(builds, idx)
+			if lastAppliedBuildIndex == idx then
+				lastAppliedBuildIndex = nil
+			elseif lastAppliedBuildIndex and lastAppliedBuildIndex > idx then
+				lastAppliedBuildIndex -= 1
+			end
+			saveBuilds()
+			refreshBuildsUI()
+		end)
+
+		local sep = Instance.new("Frame")
+		sep.Size = UDim2.new(1, -8, 0, 1)
+		sep.Position = UDim2.new(0, 4, 1, 0)
+		sep.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
+		sep.BorderSizePixel = 0
+		sep.Parent = row
+	end
+
+	buildsScroll.CanvasSize = UDim2.new(0, 0, 0, buildsListLayout.AbsoluteContentSize.Y + 8)
+end
+
+openBuildsPanel = function()
+	buildsPanel.Visible = true
+	updateAutoToggle()
+	refreshBuildsUI()
+end
+
+bpClose.MouseButton1Click:Connect(function()
+	buildsPanel.Visible = false
+end)
+
+configBtn.MouseButton1Click:Connect(function()
+	if buildsPanel.Visible then
+		buildsPanel.Visible = false
+	else
+		openBuildsPanel()
+	end
+end)
+
+saveBuildBtn.MouseButton1Click:Connect(function()
+	openNameModal("SALVAR BUILD", "", function(name)
+		local captured = captureCurrentBuild()
+		table.insert(builds, {
+			name = name,
+			slots = captured.slots,
+			count = captured.count,
+		})
+		saveBuilds()
+		refreshBuildsUI()
+	end)
+end)
+
+-- ================= CONTROLE DO BOTÃO EXTERNO =================
 local activeBtnInput = nil
 local btnDragStart = nil
 local btnStartPos = nil
@@ -473,11 +1051,9 @@ local function getAllTools()
 	return list
 end
 
--- Suporta itens adaptados (sem ToolInstance)
 local function toggleEquipTool(toolData)
 	if not toolData then return end
 
-	-- Item adaptado (sem ToolInstance): usa OnEquip/OnUnequip e IsEquipped
 	if not toolData.ToolInstance then
 		if toolData.IsEquipped then
 			toolData.IsEquipped = false
@@ -485,7 +1061,6 @@ local function toggleEquipTool(toolData)
 				pcall(toolData.OnUnequip)
 			end
 		else
-			-- desequipa outros adaptados ativos (um por vez)
 			for _, other in pairs(Adapter.RegisteredTools) do
 				if other ~= toolData and other.IsEquipped and not other.ToolInstance then
 					other.IsEquipped = false
@@ -501,7 +1076,6 @@ local function toggleEquipTool(toolData)
 		return
 	end
 
-	-- Tool física (comportamento original)
 	local tool = toolData.ToolInstance
 	if not tool.Parent then return end
 	local char = player.Character
@@ -793,7 +1367,6 @@ local function createSlotButton(parentObj, isHotbar, keyLabelText, slotPx)
 	return btn, st, icon, label
 end
 
--- 🔧 Set O(1) de botões customizados para evitar varredura O(n²)
 local customButtons = setmetatable({}, { __mode = "k" })
 
 local function clearChildrenButtons(container)
@@ -806,7 +1379,6 @@ local function clearChildrenButtons(container)
 	end
 end
 
--- 🔧 helper para conectar sem duplicar
 local function connectManaged(toolData, key, signal, fn)
 	toolData[key] = toolData[key] or {}
 	table.insert(toolData[key], signal:Connect(fn))
@@ -832,7 +1404,6 @@ invScroll.InputBegan:Connect(function(input)
 end)
 
 refreshUI = function()
-	-- 🔧 evita refresh em cascata / reentrância
 	if isRefreshing then
 		pendingRefresh = true
 		return
@@ -877,7 +1448,6 @@ refreshUI = function()
 				local keyText = (slotIdx == 10) and "0" or tostring(slotIdx)
 				local toolData = hotbarOrder[slotIdx]
 
-				-- Se tem ButtonUI customizado, usa ele
 				if toolData and toolData.ButtonUI and toolData.ButtonUI:IsA("GuiObject") then
 					local customBtn = toolData.ButtonUI
 					customButtons[customBtn] = true
@@ -887,7 +1457,6 @@ refreshUI = function()
 					customBtn:SetAttribute("SlotIndex", slotIdx)
 					customBtn.Parent = hotbarFrame
 
-					-- Aparência de ativo: leve transparência (sem cor verde)
 					if not toolData.ToolInstance then
 						if toolData.IsEquipped then
 							customBtn.BackgroundTransparency = 0.45
@@ -898,7 +1467,6 @@ refreshUI = function()
 						end
 					end
 
-					-- 🔧 conexões gerenciadas (sem duplicação)
 					disconnectManaged(toolData, "_hotbarConns")
 					if isOpen then
 						connectManaged(toolData, "_hotbarConns", customBtn.InputBegan, function(input)
@@ -977,7 +1545,6 @@ refreshUI = function()
 					if q == "" or string.find(string.lower(name), q, 1, true) then
 						order += 1
 
-						-- ButtonUI customizado no grid
 						if toolData.ButtonUI and toolData.ButtonUI:IsA("GuiObject") then
 							local customBtn = toolData.ButtonUI
 							customButtons[customBtn] = true
@@ -986,7 +1553,6 @@ refreshUI = function()
 							customBtn.LayoutOrder = order
 							customBtn.Parent = invScroll
 
-							-- 🔧 conexões gerenciadas (sem duplicação)
 							disconnectManaged(toolData, "_gridConns")
 							connectManaged(toolData, "_gridConns", customBtn.InputBegan, function(input)
 								if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -1040,9 +1606,12 @@ function Adapter:RegisterTool(toolData)
 	if refreshUI then
 		pcall(refreshUI)
 	end
+	-- 🔧 tenta aplicar itens pendentes da build atual
+	if autoApply or lastAppliedBuildIndex then
+		pcall(tryApplyPendingForCurrentBuild)
+	end
 end
 
--- compatibilidade com API do adaptador original
 Adapter.MainPanel = invPanel
 function Adapter:RefreshUI()
 	if refreshUI then pcall(refreshUI) end
@@ -1105,6 +1674,11 @@ local function ConectarMochilaNativa()
 		ConectarCharacter(char)
 		ConectarMochilaNativa()
 		if refreshUI then pcall(refreshUI) end
+		-- 🔧 Auto Aplicar ao renascer
+		if autoApply and lastAppliedBuildIndex and builds[lastAppliedBuildIndex] then
+			task.wait(0.3)
+			pcall(applyBuild, lastAppliedBuildIndex)
+		end
 	end)
 end
 
@@ -1141,7 +1715,18 @@ UserInputService.InputBegan:Connect(function(input, gp)
 	end
 end)
 
--- ================= FINALIZAÇÃO =================
+-- ================= CARREGAR BUILDS + FINALIZAÇÃO =================
+task.spawn(function()
+	loadBuilds()
+	updateAutoToggle()
+	refreshBuildsUI()
+	-- se Auto Aplicar estiver ligado e houver build aplicada, tenta aplicar após carregar itens
+	if autoApply and lastAppliedBuildIndex and builds[lastAppliedBuildIndex] then
+		task.wait(0.5)
+		pcall(applyBuild, lastAppliedBuildIndex)
+	end
+end)
+
 for _, pendingTool in ipairs(Adapter.Queue) do
 	Adapter:RegisterTool(pendingTool)
 end
