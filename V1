@@ -1,5 +1,6 @@
 -- Custom Backpack + Center-Expanding 10-Slot Hotbar + Drag & Drop + Click-to-Move
 -- Integrado com _G.ScriptAdapter (sistema do adaptador) + suporte a itens adaptados
+-- v2: conexões gerenciadas (sem duplicação) + refresh otimizado (sem lag)
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -46,6 +47,10 @@ local dragGhost = nil
 local dragStartPos = nil
 local isDraggingMoved = false
 
+-- 🔧 Controle de refresh (evita refresh em cascata)
+local isRefreshing = false
+local pendingRefresh = false
+
 -- Forward declarations
 local refreshUI
 local destroyDragGhost
@@ -87,6 +92,19 @@ local function cleanupAll()
 		sg:Destroy()
 	end
 	for _, toolData in pairs(Adapter.RegisteredTools) do
+		-- 🔧 desconecta conexões gerenciadas
+		if toolData._hotbarConns then
+			for _, conn in ipairs(toolData._hotbarConns) do
+				if conn then pcall(function() conn:Disconnect() end) end
+			end
+			toolData._hotbarConns = nil
+		end
+		if toolData._gridConns then
+			for _, conn in ipairs(toolData._gridConns) do
+				if conn then pcall(function() conn:Disconnect() end) end
+			end
+			toolData._gridConns = nil
+		end
 		if toolData.IsEquipped and toolData.OnUnequip then
 			pcall(function() toolData.OnUnequip() end)
 		end
@@ -495,6 +513,7 @@ local function toggleEquipTool(toolData)
 	else
 		hum:EquipTool(tool)
 	end
+	if refreshUI then pcall(refreshUI) end
 end
 
 local function removeToolFromHotbar(toolData)
@@ -774,20 +793,31 @@ local function createSlotButton(parentObj, isHotbar, keyLabelText, slotPx)
 	return btn, st, icon, label
 end
 
+-- 🔧 Set O(1) de botões customizados para evitar varredura O(n²)
+local customButtons = setmetatable({}, { __mode = "k" })
+
 local function clearChildrenButtons(container)
 	for _, c in ipairs(container:GetChildren()) do
 		if c:IsA("TextButton") or c:IsA("ImageButton") then
-			local isCustom = false
-			for _, toolData in pairs(Adapter.RegisteredTools) do
-				if toolData.ButtonUI == c then
-					isCustom = true
-					break
-				end
-			end
-			if not isCustom then
+			if not customButtons[c] then
 				c:Destroy()
 			end
 		end
+	end
+end
+
+-- 🔧 helper para conectar sem duplicar
+local function connectManaged(toolData, key, signal, fn)
+	toolData[key] = toolData[key] or {}
+	table.insert(toolData[key], signal:Connect(fn))
+end
+
+local function disconnectManaged(toolData, key)
+	if toolData[key] then
+		for _, conn in ipairs(toolData[key]) do
+			if conn then pcall(function() conn:Disconnect() end) end
+		end
+		toolData[key] = nil
 	end
 end
 
@@ -802,177 +832,131 @@ invScroll.InputBegan:Connect(function(input)
 end)
 
 refreshUI = function()
-	local activeSlots = syncHotbar()
-	local equipped = getEquippedTool()
+	-- 🔧 evita refresh em cascata / reentrância
+	if isRefreshing then
+		pendingRefresh = true
+		return
+	end
+	isRefreshing = true
 
-	clearChildrenButtons(hotbarFrame)
-	local slotsToShow = {}
-	if isOpen then
-		local highest = 0
-		for _, entry in ipairs(activeSlots) do
-			if entry.slot > highest then
-				highest = entry.slot
+	local ok, err = pcall(function()
+		local activeSlots = syncHotbar()
+		local equipped = getEquippedTool()
+
+		clearChildrenButtons(hotbarFrame)
+		local slotsToShow = {}
+		if isOpen then
+			local highest = 0
+			for _, entry in ipairs(activeSlots) do
+				if entry.slot > highest then
+					highest = entry.slot
+				end
+			end
+			local maxRender = math.min(math.max(highest, #activeSlots) + 1, HOTBAR_MAX)
+			for i = 1, maxRender do
+				table.insert(slotsToShow, i)
+			end
+		else
+			for _, entry in ipairs(activeSlots) do
+				table.insert(slotsToShow, entry.slot)
 			end
 		end
-		local maxRender = math.min(math.max(highest, #activeSlots) + 1, HOTBAR_MAX)
-		for i = 1, maxRender do
-			table.insert(slotsToShow, i)
-		end
-	else
-		for _, entry in ipairs(activeSlots) do
-			table.insert(slotsToShow, entry.slot)
-		end
-	end
 
-	if #slotsToShow == 0 then
-		hotbarFrame.Visible = false
-	else
-		hotbarFrame.Visible = true
-		local count = #slotsToShow
-		local slotPx = (count >= 8) and 52 or 62
-		local gap = 7
-		local totalW = (count * slotPx) + ((count - 1) * gap) + 16
-		hotbarFrame.Size = UDim2.new(0, totalW, 0, slotPx + 14)
-		hotbarList.Padding = UDim.new(0, gap)
+		if #slotsToShow == 0 then
+			hotbarFrame.Visible = false
+		else
+			hotbarFrame.Visible = true
+			local count = #slotsToShow
+			local slotPx = (count >= 8) and 52 or 62
+			local gap = 7
+			local totalW = (count * slotPx) + ((count - 1) * gap) + 16
+			hotbarFrame.Size = UDim2.new(0, totalW, 0, slotPx + 14)
+			hotbarList.Padding = UDim.new(0, gap)
 
-		for _, slotIdx in ipairs(slotsToShow) do
-			local keyText = (slotIdx == 10) and "0" or tostring(slotIdx)
-			local toolData = hotbarOrder[slotIdx]
+			for _, slotIdx in ipairs(slotsToShow) do
+				local keyText = (slotIdx == 10) and "0" or tostring(slotIdx)
+				local toolData = hotbarOrder[slotIdx]
 
-			-- Se tem ButtonUI customizado, usa ele
-			if toolData and toolData.ButtonUI and toolData.ButtonUI:IsA("GuiObject") then
-				local customBtn = toolData.ButtonUI
-				customBtn.Size = UDim2.new(0, slotPx, 0, slotPx)
-				customBtn.Position = UDim2.new(0, 0, 0, 0)
-				customBtn.LayoutOrder = slotIdx
-				customBtn:SetAttribute("SlotIndex", slotIdx)
-				customBtn.Parent = hotbarFrame
+				-- Se tem ButtonUI customizado, usa ele
+				if toolData and toolData.ButtonUI and toolData.ButtonUI:IsA("GuiObject") then
+					local customBtn = toolData.ButtonUI
+					customButtons[customBtn] = true
+					customBtn.Size = UDim2.new(0, slotPx, 0, slotPx)
+					customBtn.Position = UDim2.new(0, 0, 0, 0)
+					customBtn.LayoutOrder = slotIdx
+					customBtn:SetAttribute("SlotIndex", slotIdx)
+					customBtn.Parent = hotbarFrame
 
-				-- Sem número de slot para itens adaptados (evita poluição visual)
-
-				-- Aparência de ativo: leve transparência (sem cor verde)
-				if not toolData.ToolInstance then
-					if toolData.IsEquipped then
-						customBtn.BackgroundTransparency = 0.45
-						customBtn.TextTransparency = 0.2
-					else
-						customBtn.BackgroundTransparency = 0
-						customBtn.TextTransparency = 0
-					end
-				end
-
-				if isOpen then
-					customBtn.InputBegan:Connect(function(input)
-						if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-							startDrag(toolData, slotIdx, Vector2.new(input.Position.X, input.Position.Y))
+					-- Aparência de ativo: leve transparência (sem cor verde)
+					if not toolData.ToolInstance then
+						if toolData.IsEquipped then
+							customBtn.BackgroundTransparency = 0.45
+							customBtn.TextTransparency = 0.2
+						else
+							customBtn.BackgroundTransparency = 0
+							customBtn.TextTransparency = 0
 						end
-					end)
-				else
-					customBtn.MouseButton1Click:Connect(function()
-						if Adapter.IsDragging then return end
-						toggleEquipTool(toolData)
-						refreshUI()
-					end)
-				end
-			else
-				local btn, st, icon, label = createSlotButton(hotbarFrame, true, keyText, slotPx)
-				btn.Name = "HotbarSlot_" .. tostring(slotIdx)
-				btn.LayoutOrder = slotIdx
-				btn:SetAttribute("SlotIndex", slotIdx)
-
-				if toolData then
-					local tool = toolData.ToolInstance
-					icon.Image = (tool and tool.TextureId) or ""
-					label.Text = (tool and tool.Name) or toolData.Id
-					if selectedTool == toolData then
-						st.Color = Color3.fromRGB(255, 255, 255)
-						st.Thickness = 2.2
-						st.Transparency = 0
-					elseif tool and tool == equipped then
-						st.Color = Color3.fromRGB(80, 185, 255)
-						st.Thickness = 2.2
-						st.Transparency = 0
 					end
 
+					-- 🔧 conexões gerenciadas (sem duplicação)
+					disconnectManaged(toolData, "_hotbarConns")
 					if isOpen then
-						btn.InputBegan:Connect(function(input)
+						connectManaged(toolData, "_hotbarConns", customBtn.InputBegan, function(input)
 							if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 								startDrag(toolData, slotIdx, Vector2.new(input.Position.X, input.Position.Y))
 							end
 						end)
 					else
-						btn.MouseButton1Click:Connect(function()
+						connectManaged(toolData, "_hotbarConns", customBtn.MouseButton1Click, function()
+							if Adapter.IsDragging then return end
 							toggleEquipTool(toolData)
-							refreshUI()
 						end)
 					end
 				else
-					btn.BackgroundTransparency = 0.65
-					st.Color = Color3.fromRGB(130, 130, 140)
-					st.Transparency = 0.55
-					label.Text = "+"
-					label.Position = UDim2.new(0.5, 0, 0.55, 0)
-					label.AnchorPoint = Vector2.new(0.5, 0.5)
-					label.TextColor3 = Color3.fromRGB(175, 175, 185)
+					local btn, st, icon, label = createSlotButton(hotbarFrame, true, keyText, slotPx)
+					btn.Name = "HotbarSlot_" .. tostring(slotIdx)
+					btn.LayoutOrder = slotIdx
+					btn:SetAttribute("SlotIndex", slotIdx)
 
-					btn.MouseButton1Click:Connect(function()
-						if selectedTool then
-							assignToolToSlot(selectedTool, slotIdx)
-							selectedTool = nil
-							refreshUI()
-						end
-					end)
-				end
-			end
-		end
-	end
-
-	if isOpen then
-		clearChildrenButtons(invScroll)
-		local q = string.lower(string.gsub(searchText, "^%s*(.-)%s*$", "%1"))
-		local tools = getAllTools()
-
-		local order = 0
-		for _, toolData in ipairs(tools) do
-			if isToolInHotbar(toolData) == nil then
-				local tool = toolData.ToolInstance
-				local name = (tool and tool.Name) or toolData.Id
-				if q == "" or string.find(string.lower(name), q, 1, true) then
-					order += 1
-
-					-- ButtonUI customizado no grid
-					if toolData.ButtonUI and toolData.ButtonUI:IsA("GuiObject") then
-						local customBtn = toolData.ButtonUI
-						customBtn.Size = UDim2.new(0, 64, 0, 64)
-						customBtn.Position = UDim2.new(0, 0, 0, 0)
-						customBtn.LayoutOrder = order
-						customBtn.Parent = invScroll
-
-						customBtn.InputBegan:Connect(function(input)
-							if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-								startDrag(toolData, nil, Vector2.new(input.Position.X, input.Position.Y))
-							end
-						end)
-					else
-						local btn, st, icon, label = createSlotButton(invScroll, false, "", 64)
-						btn.Name = "InvItem_" .. tostring(order)
-						btn.LayoutOrder = order
+					if toolData then
+						local tool = toolData.ToolInstance
 						icon.Image = (tool and tool.TextureId) or ""
-						label.Text = name
-
+						label.Text = (tool and tool.Name) or toolData.Id
 						if selectedTool == toolData then
 							st.Color = Color3.fromRGB(255, 255, 255)
 							st.Thickness = 2.2
 							st.Transparency = 0
 						elseif tool and tool == equipped then
 							st.Color = Color3.fromRGB(80, 185, 255)
-							st.Thickness = 2
+							st.Thickness = 2.2
 							st.Transparency = 0
 						end
 
-						btn.InputBegan:Connect(function(input)
-							if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-								startDrag(toolData, nil, Vector2.new(input.Position.X, input.Position.Y))
+						if isOpen then
+							btn.InputBegan:Connect(function(input)
+								if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+									startDrag(toolData, slotIdx, Vector2.new(input.Position.X, input.Position.Y))
+								end
+							end)
+						else
+							btn.MouseButton1Click:Connect(function()
+								toggleEquipTool(toolData)
+							end)
+						end
+					else
+						btn.BackgroundTransparency = 0.65
+						st.Color = Color3.fromRGB(130, 130, 140)
+						st.Transparency = 0.55
+						label.Text = "+"
+						label.Position = UDim2.new(0.5, 0, 0.55, 0)
+						label.AnchorPoint = Vector2.new(0.5, 0.5)
+						label.TextColor3 = Color3.fromRGB(175, 175, 185)
+
+						btn.MouseButton1Click:Connect(function()
+							if selectedTool then
+								assignToolToSlot(selectedTool, slotIdx)
+								selectedTool = nil
+								refreshUI()
 							end
 						end)
 					end
@@ -980,8 +964,73 @@ refreshUI = function()
 			end
 		end
 
-		RunService.RenderStepped:Wait()
-		invScroll.CanvasSize = UDim2.new(0, 0, 0, gridLayout.AbsoluteContentSize.Y + 18)
+		if isOpen then
+			clearChildrenButtons(invScroll)
+			local q = string.lower(string.gsub(searchText, "^%s*(.-)%s*$", "%1"))
+			local tools = getAllTools()
+
+			local order = 0
+			for _, toolData in ipairs(tools) do
+				if isToolInHotbar(toolData) == nil then
+					local tool = toolData.ToolInstance
+					local name = (tool and tool.Name) or toolData.Id
+					if q == "" or string.find(string.lower(name), q, 1, true) then
+						order += 1
+
+						-- ButtonUI customizado no grid
+						if toolData.ButtonUI and toolData.ButtonUI:IsA("GuiObject") then
+							local customBtn = toolData.ButtonUI
+							customButtons[customBtn] = true
+							customBtn.Size = UDim2.new(0, 64, 0, 64)
+							customBtn.Position = UDim2.new(0, 0, 0, 0)
+							customBtn.LayoutOrder = order
+							customBtn.Parent = invScroll
+
+							-- 🔧 conexões gerenciadas (sem duplicação)
+							disconnectManaged(toolData, "_gridConns")
+							connectManaged(toolData, "_gridConns", customBtn.InputBegan, function(input)
+								if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+									startDrag(toolData, nil, Vector2.new(input.Position.X, input.Position.Y))
+								end
+							end)
+						else
+							local btn, st, icon, label = createSlotButton(invScroll, false, "", 64)
+							btn.Name = "InvItem_" .. tostring(order)
+							btn.LayoutOrder = order
+							icon.Image = (tool and tool.TextureId) or ""
+							label.Text = name
+
+							if selectedTool == toolData then
+								st.Color = Color3.fromRGB(255, 255, 255)
+								st.Thickness = 2.2
+								st.Transparency = 0
+							elseif tool and tool == equipped then
+								st.Color = Color3.fromRGB(80, 185, 255)
+								st.Thickness = 2
+								st.Transparency = 0
+							end
+
+							btn.InputBegan:Connect(function(input)
+								if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+									startDrag(toolData, nil, Vector2.new(input.Position.X, input.Position.Y))
+								end
+							end)
+						end
+					end
+				end
+			end
+
+			invScroll.CanvasSize = UDim2.new(0, 0, 0, gridLayout.AbsoluteContentSize.Y + 18)
+		end
+	end)
+
+	isRefreshing = false
+	if not ok then
+		warn("[CustomInventory] refreshUI erro:", err)
+	end
+	if pendingRefresh then
+		pendingRefresh = false
+		if refreshUI then pcall(refreshUI) end
 	end
 end
 
@@ -1089,7 +1138,6 @@ UserInputService.InputBegan:Connect(function(input, gp)
 	local slotIdx = keyMap[input.KeyCode]
 	if slotIdx and hotbarOrder[slotIdx] then
 		toggleEquipTool(hotbarOrder[slotIdx])
-		refreshUI()
 	end
 end)
 
