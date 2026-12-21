@@ -1,6 +1,6 @@
 -- Custom Backpack + Center-Expanding 10-Slot Hotbar + Drag & Drop + Click-to-Move
 -- Integrado com _G.ScriptAdapter + suporte a itens adaptados + Builds
--- v12: Auto Combo (Floder) com gatilho por clique intencional + COMBO_DELAY = 0.50s
+-- v11: Auto Combo (Floder) com gatilho por clique/toque intencional (sem arrasto)
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -103,7 +103,7 @@ local lastAppliedBuildIndex = nil
 -- AUTO COMBO / FLODER
 local autoComboEnabled = false
 local comboRunning = false
-local COMBO_DELAY = 0.50 -- 🔧 alterado para 0.50s
+local COMBO_DELAY = 0.12
 
 local refreshUI
 local destroyDragGhost
@@ -489,7 +489,7 @@ invPanel.Parent = sg
 corner(invPanel, 10)
 stroke(invPanel, Color3.fromRGB(185, 185, 190), 1.4, 0.25)
 
--- ================= AUTO COMBO / FLODER =================
+-- ================= AUTO COMBO / FLODER (SEM BORDA, CANTO ESQUERDO) =================
 local comboContainer = Instance.new("Frame")
 comboContainer.Name = "AutoComboContainer"
 comboContainer.Size = UDim2.new(0, 64, 0, 28)
@@ -546,7 +546,7 @@ comboToggleBtn.MouseButton1Click:Connect(function()
 	updateComboToggleVisual()
 end)
 
--- Barra de pesquisa
+-- Barra de pesquisa (encurtada e afastada do combo)
 local searchBox = Instance.new("TextBox")
 searchBox.Name = "SearchBox"
 searchBox.Size = UDim2.new(0.26, 0, 0.14, 0)
@@ -1287,7 +1287,7 @@ runAutoCombo = function(firstToolData)
 		for _, td in ipairs(toRun) do
 			if not autoComboEnabled then break end
 			triggerToolForCombo(td)
-			task.wait(COMBO_DELAY) -- 🔧 0.50s entre habilidades
+			task.wait(COMBO_DELAY)
 		end
 
 		comboRunning = false
