@@ -1,6 +1,6 @@
 -- Custom Backpack + Center-Expanding 10-Slot Hotbar + Drag & Drop + Click-to-Move
 -- Integrado com _G.ScriptAdapter + suporte a itens adaptados + Builds
--- v10: Auto Combo (Floder) reposicionado, sem borda, gatilho por uso/clique com habilidade selecionada
+-- v11: Auto Combo (Floder) com gatilho por clique/toque intencional (sem arrasto)
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -2027,7 +2027,7 @@ UserInputService.InputBegan:Connect(function(input, gp)
 	end
 end)
 
--- ================= GATILHO DO COMBO POR USO/CLIQUE =================
+-- ================= GATILHO DO COMBO POR CLIQUE INTENCIONAL =================
 local function getSelectedHotbarToolData()
 	local equipped = getEquippedTool()
 	if equipped then
@@ -2045,6 +2045,12 @@ local function getSelectedHotbarToolData()
 	return nil
 end
 
+local comboPressInput = nil
+local comboPressStartPos = nil
+local comboPressStartTime = 0
+local COMBO_CLICK_MAX_MOVE = 12
+local COMBO_CLICK_MAX_TIME = 0.25
+
 UserInputService.InputBegan:Connect(function(input, gp)
 	if gp then return end
 	if not autoComboEnabled then return end
@@ -2052,11 +2058,33 @@ UserInputService.InputBegan:Connect(function(input, gp)
 		return
 	end
 
-	local pos = input.Position
-	local vpos = Vector2.new(pos.X, pos.Y)
+	local vpos = Vector2.new(input.Position.X, input.Position.Y)
 	if isInsideGui(invPanel, vpos) or isInsideGui(buildsPanel, vpos) then
 		return
 	end
+
+	comboPressInput = input
+	comboPressStartPos = vpos
+	comboPressStartTime = os.clock()
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if not autoComboEnabled then return end
+	if input ~= comboPressInput then return end
+
+	local moved = 0
+	if comboPressStartPos then
+		local endPos = Vector2.new(input.Position.X, input.Position.Y)
+		moved = (endPos - comboPressStartPos).Magnitude
+	end
+	local elapsed = os.clock() - comboPressStartTime
+
+	comboPressInput = nil
+	comboPressStartPos = nil
+	comboPressStartTime = 0
+
+	if moved > COMBO_CLICK_MAX_MOVE then return end
+	if elapsed > COMBO_CLICK_MAX_TIME then return end
 
 	local activeTD = getSelectedHotbarToolData()
 	if activeTD then
