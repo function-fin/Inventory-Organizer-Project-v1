@@ -1,6 +1,5 @@
--- Custom Backpack + Center-Expanding 10-Slot Hotbar + Drag & Drop + Click-to-Move
 -- Integrado com _G.ScriptAdapter + suporte a itens adaptados
--- v9: hotbar preservada ao morrer/resetar (restaura slots originais quando itens voltam)
+-- v8: Auto Aplicar afastado do toggle + fecha builds ao fechar inventário
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -88,10 +87,6 @@ local searchText = ""
 local initialized = false
 local selectedTool = nil
 
--- 🔧 Memória da hotbar para sobreviver ao respawn/reset
-local hotbarMemory = {} -- [slotIdx] = { id = "...", name = "..." }
-local isRestoringHotbar = false
-
 local draggingTool = nil
 local draggingFromHotbarSlot = nil
 local dragGhost = nil
@@ -113,8 +108,6 @@ local refreshBuildsUI
 local applyBuild
 local UnregisterTool
 local isToolStillReal
-local saveHotbarMemory
-local restoreHotbarFromMemory
 
 -- ================= UI =================
 local sg = Instance.new("ScreenGui")
@@ -447,7 +440,7 @@ local function openNameModal(titleText, initialText, onConfirm)
 		return b
 	end
 
-	makeBtn("CANCELAR", UDim2.new(0, 8, 1, -6), Vector2.new(0, 1), function()
+makeBtn("CANCELAR", UDim2.new(0, 8, 1, -6), Vector2.new(0, 1), function()
 		modalGui:Destroy()
 		if nameModal == modalGui then nameModal = nil end
 	end)
@@ -662,6 +655,7 @@ buildsLabel.TextSize = 18
 buildsLabel.TextXAlignment = Enum.TextXAlignment.Left
 buildsLabel.Parent = buildsPanel
 
+-- 🔧 Texto Auto Aplicar afastado do toggle (recuo maior)
 local autoLabel = Instance.new("TextLabel")
 autoLabel.Size = UDim2.new(0, 86, 0, 18)
 autoLabel.Position = UDim2.new(1, -66, 0, 70)
@@ -858,7 +852,6 @@ applyBuild = function(index)
 	end
 
 	lastAppliedBuildIndex = index
-	saveHotbarMemory()
 	saveBuilds()
 	if refreshUI then pcall(refreshUI) end
 end
@@ -878,49 +871,10 @@ local function tryApplyPendingForCurrentBuild()
 			anyApplied = true
 		end
 	end
-	if anyApplied then
-		saveHotbarMemory()
-		if refreshUI then pcall(refreshUI) end
-	end
+	if anyApplied and refreshUI then pcall(refreshUI) end
 end
 
--- ================= MEMÓRIA DA HOTBAR (RESPAWN) =================
-saveHotbarMemory = function()
-	hotbarMemory = {}
-	for i = 1, HOTBAR_MAX do
-		local td = hotbarOrder[i]
-		if td then
-			hotbarMemory[i] = {
-				id = td.Id,
-				name = td.ToolInstance and td.ToolInstance.Name or td.Id,
-			}
-		end
-	end
-end
-
-restoreHotbarFromMemory = function()
-	if isRestoringHotbar then return end
-	if not hotbarMemory or next(hotbarMemory) == nil then return end
-	isRestoringHotbar = true
-
-	local applied = false
-	for slotIdx, saved in pairs(hotbarMemory) do
-		local td = findToolDataByIdentifier(saved.id) or findToolDataByIdentifier(saved.name)
-		if td then
-			-- só restaura se o slot estiver vazio ou diferente
-			if hotbarOrder[slotIdx] ~= td then
-				hotbarOrder[slotIdx] = td
-				hiddenFromHotbar[td] = nil
-				applied = true
-			end
-		end
-	end
-
-	isRestoringHotbar = false
-	if applied and refreshUI then pcall(refreshUI) end
-end
-
--- ================= RENDER DA LISTA DE BUILDS =================
+-- ================= RENDER DA LISTA DE BUILDS (NOVO ESTILO) =================
 refreshBuildsUI = function()
 	for _, c in ipairs(buildsScroll:GetChildren()) do
 		if c:IsA("Frame") or c:IsA("TextButton") or c:IsA("ImageButton") then
@@ -1079,6 +1033,7 @@ local btnMoved = false
 local lastClickTime = 0
 local DOUBLE_CLICK_WINDOW = 0.35
 
+-- 🔧 Fecha também o painel de builds e modais ao fechar o inventário
 setOpenState = function(open)
 	isOpen = (open == true)
 	invPanel.Visible = isOpen
@@ -1100,10 +1055,6 @@ setOpenState = function(open)
 		if confirmGui and confirmGui.Parent then
 			confirmGui:Destroy()
 			confirmGui = nil
-		end
-		-- 🔧 salva memória da hotbar ao fechar
-		if saveHotbarMemory then
-			saveHotbarMemory()
 		end
 	else
 		activeBtnInput = nil
@@ -1313,7 +1264,6 @@ local function assignToolToSlot(toolData, slotIdx)
 	if toolData.ToolInstance then
 		slotByName[toolData.ToolInstance.Name] = slotIdx
 	end
-	saveHotbarMemory()
 end
 
 local function storeToolInInventory(toolData)
@@ -1335,7 +1285,6 @@ local function storeToolInInventory(toolData)
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		if hum then hum:UnequipTools() end
 	end
-	saveHotbarMemory()
 end
 
 local function syncHotbar()
@@ -1372,11 +1321,6 @@ local function syncHotbar()
 		for _, t in ipairs(tools) do
 			hiddenFromHotbar[t] = true
 		end
-	end
-
-	-- 🔧 tenta restaurar a hotbar da memória após respawn
-	if not isRestoringHotbar and next(hotbarMemory) ~= nil then
-		restoreHotbarFromMemory()
 	end
 
 	local active = {}
@@ -1787,7 +1731,7 @@ refreshUI = function()
 				end
 			end
 
-			invScroll.CanvasSize = UDim2.new(0, 0, 0, gridLayout.AbsoluteContentSize.Y + 18)
+invScroll.CanvasSize = UDim2.new(0, 0, 0, gridLayout.AbsoluteContentSize.Y + 18)
 		end
 	end)
 
@@ -1809,10 +1753,6 @@ function Adapter:RegisterTool(toolData)
 	end
 	if autoApply or lastAppliedBuildIndex then
 		pcall(tryApplyPendingForCurrentBuild)
-	end
-	-- 🔧 tenta restaurar a hotbar da memória sempre que um tool é registrado
-	if not isRestoringHotbar and next(hotbarMemory) ~= nil then
-		pcall(restoreHotbarFromMemory)
 	end
 end
 
@@ -1925,30 +1865,16 @@ local function ConectarMochilaNativa()
 
 	if player.Character then ConectarCharacter(player.Character) end
 	player.CharacterAdded:Connect(function(char)
-		-- 🔧 salva a hotbar antes de limpar os registros antigos
-		if saveHotbarMemory then
-			saveHotbarMemory()
-		end
 		task.wait(0.2)
 		for _, td in pairs(Adapter.RegisteredTools) do
 			if td.ToolInstance and not isToolStillReal(td.ToolInstance) then
 				UnregisterTool(td)
 			end
 		end
-		-- limpa referências antigas mas mantém hotbarMemory
-		for i = 1, HOTBAR_MAX do
-			hotbarOrder[i] = nil
-		end
-		hiddenFromHotbar = {}
 		ConectarCharacter(char)
 		ConectarMochilaNativa()
 		hideNativeInventory()
 		if refreshUI then pcall(refreshUI) end
-		-- 🔧 restaura a hotbar da memória conforme os itens chegam
-		task.wait(0.3)
-		if not isRestoringHotbar and next(hotbarMemory) ~= nil then
-			pcall(restoreHotbarFromMemory)
-		end
 		if autoApply and lastAppliedBuildIndex and builds[lastAppliedBuildIndex] then
 			task.wait(0.3)
 			pcall(applyBuild, lastAppliedBuildIndex)
