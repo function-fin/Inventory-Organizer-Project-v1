@@ -1,5 +1,6 @@
--- Integrado com _G.ScriptAdapter + suporte a itens adaptados
--- v8: Auto Aplicar afastado do toggle + fecha builds ao fechar inventário
+-- Custom Backpack + Center-Expanding 10-Slot Hotbar + Drag & Drop + Click-to-Move
+-- Integrado com _G.ScriptAdapter + suporte a itens adaptados + Builds
+-- v9: AUTO COMBO / FLODER TOGGLE (dispara todas as Tools da hotbar em combo)
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -100,6 +101,11 @@ local builds = {}
 local autoApply = false
 local lastAppliedBuildIndex = nil
 
+-- 🔧 AUTO COMBO / FLODER
+local autoComboEnabled = false
+local comboRunning = false
+local COMBO_DELAY = 0.12
+
 local refreshUI
 local destroyDragGhost
 local setOpenState
@@ -108,6 +114,7 @@ local refreshBuildsUI
 local applyBuild
 local UnregisterTool
 local isToolStillReal
+local runAutoCombo
 
 -- ================= UI =================
 local sg = Instance.new("ScreenGui")
@@ -440,7 +447,7 @@ local function openNameModal(titleText, initialText, onConfirm)
 		return b
 	end
 
-makeBtn("CANCELAR", UDim2.new(0, 8, 1, -6), Vector2.new(0, 1), function()
+	makeBtn("CANCELAR", UDim2.new(0, 8, 1, -6), Vector2.new(0, 1), function()
 		modalGui:Destroy()
 		if nameModal == modalGui then nameModal = nil end
 	end)
@@ -483,6 +490,7 @@ invPanel.Parent = sg
 corner(invPanel, 10)
 stroke(invPanel, Color3.fromRGB(185, 185, 190), 1.4, 0.25)
 
+-- 🔧 Área superior do painel (search + auto combo + engrenagem)
 local searchBox = Instance.new("TextBox")
 searchBox.Name = "SearchBox"
 searchBox.Size = UDim2.new(0.27, 0, 0.14, 0)
@@ -517,6 +525,77 @@ configBtn.ScaleType = Enum.ScaleType.Fit
 configBtn.AutoButtonColor = false
 configBtn.Active = true
 configBtn.Parent = invPanel
+
+-- 🔧 BOTÃO AUTO COMBO / FLODER TOGGLE (ícone 70450860174268)
+local comboContainer = Instance.new("Frame")
+comboContainer.Name = "AutoComboContainer"
+comboContainer.Size = UDim2.new(0, 68, 0, 32)
+comboContainer.Position = UDim2.new(0.56, 0, 0.05, 1)
+comboContainer.AnchorPoint = Vector2.new(0, 0)
+comboContainer.BackgroundColor3 = Color3.fromRGB(34, 34, 36)
+comboContainer.BackgroundTransparency = 0.1
+comboContainer.BorderSizePixel = 0
+comboContainer.Parent = invPanel
+corner(comboContainer, 16)
+stroke(comboContainer, Color3.fromRGB(180, 180, 186), 1.3, 0.25)
+
+local comboIcon = Instance.new("ImageLabel")
+comboIcon.Name = "ComboIcon"
+comboIcon.Size = UDim2.fromOffset(22, 22)
+comboIcon.Position = UDim2.fromOffset(6, 5)
+comboIcon.BackgroundTransparency = 1
+comboIcon.Image = "rbxassetid://70450860174268"
+comboIcon.ScaleType = Enum.ScaleType.Fit
+comboIcon.Parent = comboContainer
+
+local comboToggleBtn = Instance.new("TextButton")
+comboToggleBtn.Name = "ComboToggle"
+comboToggleBtn.Size = UDim2.fromOffset(26, 14)
+comboToggleBtn.Position = UDim2.new(1, -5, 0.5, 0)
+comboToggleBtn.AnchorPoint = Vector2.new(1, 0.5)
+comboToggleBtn.BackgroundColor3 = Color3.fromRGB(20, 20, 22)
+comboToggleBtn.BorderSizePixel = 0
+comboToggleBtn.Text = ""
+comboToggleBtn.AutoButtonColor = false
+comboToggleBtn.Parent = comboContainer
+corner(comboToggleBtn, 7)
+stroke(comboToggleBtn, Color3.fromRGB(200, 200, 205), 1.1, 0.2)
+
+local comboKnob = Instance.new("Frame")
+comboKnob.Name = "Knob"
+comboKnob.Size = UDim2.fromOffset(10, 10)
+comboKnob.Position = UDim2.fromOffset(2, 2)
+comboKnob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+comboKnob.BorderSizePixel = 0
+comboKnob.Parent = comboToggleBtn
+corner(comboKnob, 5)
+
+local function updateComboToggleVisual()
+	if autoComboEnabled then
+		comboKnob.Position = UDim2.new(1, -12, 0, 2)
+		comboToggleBtn.BackgroundColor3 = Color3.fromRGB(120, 120, 126)
+		comboContainer.BackgroundColor3 = Color3.fromRGB(70, 70, 76)
+	else
+		comboKnob.Position = UDim2.fromOffset(2, 2)
+		comboToggleBtn.BackgroundColor3 = Color3.fromRGB(20, 20, 22)
+		comboContainer.BackgroundColor3 = Color3.fromRGB(34, 34, 36)
+	end
+end
+
+updateComboToggleVisual()
+
+comboToggleBtn.MouseButton1Click:Connect(function()
+	autoComboEnabled = not autoComboEnabled
+	updateComboToggleVisual()
+end)
+
+comboContainer.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if not comboToggleBtn:IsAncestorOf(input) and input ~= comboToggleBtn then
+			-- também permite clicar na cápsula inteira
+		end
+	end
+end)
 
 local invScroll = Instance.new("ScrollingFrame")
 invScroll.Name = "InventoryGrid"
@@ -588,7 +667,6 @@ local buildsScale = Instance.new("UIScale")
 buildsScale.Scale = UserInputService.TouchEnabled and 0.85 or 1.0
 buildsScale.Parent = buildsPanel
 
--- Cabeçalho
 local bpHeader = Instance.new("Frame")
 bpHeader.Size = UDim2.new(1, 0, 0, 56)
 bpHeader.Position = UDim2.new(0, 0, 0, 0)
@@ -643,7 +721,6 @@ bpHeaderLine.BackgroundTransparency = 0.45
 bpHeaderLine.BorderSizePixel = 0
 bpHeaderLine.Parent = buildsPanel
 
--- Linha Builds + Auto Aplicar
 local buildsLabel = Instance.new("TextLabel")
 buildsLabel.Size = UDim2.new(0, 120, 0, 24)
 buildsLabel.Position = UDim2.fromOffset(14, 66)
@@ -655,7 +732,6 @@ buildsLabel.TextSize = 18
 buildsLabel.TextXAlignment = Enum.TextXAlignment.Left
 buildsLabel.Parent = buildsPanel
 
--- 🔧 Texto Auto Aplicar afastado do toggle (recuo maior)
 local autoLabel = Instance.new("TextLabel")
 autoLabel.Size = UDim2.new(0, 86, 0, 18)
 autoLabel.Position = UDim2.new(1, -66, 0, 70)
@@ -715,7 +791,6 @@ buildsLine.BackgroundTransparency = 0.45
 buildsLine.BorderSizePixel = 0
 buildsLine.Parent = buildsPanel
 
--- Lista de builds
 local buildsScroll = Instance.new("ScrollingFrame")
 buildsScroll.Name = "BuildsList"
 buildsScroll.Size = UDim2.new(1, -24, 1, -162)
@@ -732,7 +807,6 @@ buildsListLayout.SortOrder = Enum.SortOrder.LayoutOrder
 buildsListLayout.Padding = UDim.new(0, 4)
 buildsListLayout.Parent = buildsScroll
 
--- Botão + Salvar Build (estilo novo)
 local saveBuildBtn = Instance.new("TextButton")
 saveBuildBtn.Size = UDim2.new(1, -24, 0, 38)
 saveBuildBtn.Position = UDim2.new(0.5, 0, 1, -10)
@@ -762,7 +836,6 @@ saveBuildBtn.MouseButton1Down:Connect(function() setSaveBtnPressed(true) end)
 saveBuildBtn.MouseButton1Up:Connect(function() setSaveBtnPressed(false) end)
 saveBuildBtn.MouseLeave:Connect(function() setSaveBtnPressed(false) end)
 
--- Drag do painel
 do
 	local d, di, ds, sp
 	bpHeader.InputBegan:Connect(function(input)
@@ -874,7 +947,6 @@ local function tryApplyPendingForCurrentBuild()
 	if anyApplied and refreshUI then pcall(refreshUI) end
 end
 
--- ================= RENDER DA LISTA DE BUILDS (NOVO ESTILO) =================
 refreshBuildsUI = function()
 	for _, c in ipairs(buildsScroll:GetChildren()) do
 		if c:IsA("Frame") or c:IsA("TextButton") or c:IsA("ImageButton") then
@@ -1033,7 +1105,6 @@ local btnMoved = false
 local lastClickTime = 0
 local DOUBLE_CLICK_WINDOW = 0.35
 
--- 🔧 Fecha também o painel de builds e modais ao fechar o inventário
 setOpenState = function(open)
 	isOpen = (open == true)
 	invPanel.Visible = isOpen
@@ -1184,6 +1255,64 @@ UnregisterTool = function(toolData)
 	Adapter.RegisteredTools[toolData.Id] = nil
 end
 
+-- 🔧 Dispara uma Tool (física ou adaptada) para o combo
+local function triggerToolForCombo(toolData)
+	if not toolData then return end
+	if not toolData.ToolInstance then
+		-- adaptado
+		if not toolData.IsEquipped then
+			toolData.IsEquipped = true
+			if toolData.OnEquip then pcall(toolData.OnEquip) end
+		else
+			-- já ativo: desativa e reativa para "lançar" de novo
+			toolData.IsEquipped = false
+			if toolData.OnUnequip then pcall(toolData.OnUnequip) end
+			task.wait(0.02)
+			toolData.IsEquipped = true
+			if toolData.OnEquip then pcall(toolData.OnEquip) end
+		end
+	else
+		local tool = toolData.ToolInstance
+		if not isToolStillReal(tool) then return end
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not hum then return end
+		hum:EquipTool(tool)
+		task.wait(0.05)
+		-- ativa a Tool (habilidades reais usam Activate)
+		pcall(function()
+			if tool.Activate then
+				tool:Activate()
+			end
+		end)
+	end
+end
+
+-- 🔧 Executa o combo: recebe a tool inicial (já usada) e dispara as demais da hotbar
+runAutoCombo = function(firstToolData)
+	if comboRunning then return end
+	comboRunning = true
+
+	task.spawn(function()
+		local toRun = {}
+		for i = 1, HOTBAR_MAX do
+			local td = hotbarOrder[i]
+			if td and td ~= firstToolData then
+				table.insert(toRun, td)
+			end
+		end
+
+		for _, td in ipairs(toRun) do
+			if not autoComboEnabled then break end
+			triggerToolForCombo(td)
+			task.wait(COMBO_DELAY)
+		end
+
+		comboRunning = false
+		if refreshUI then pcall(refreshUI) end
+	end)
+end
+
 local function toggleEquipTool(toolData)
 	if not toolData then return end
 
@@ -1205,6 +1334,12 @@ local function toggleEquipTool(toolData)
 				pcall(toolData.OnEquip)
 			end
 		end
+
+		-- 🔧 gatilho do auto combo ao ativar uma habilidade adaptada
+		if autoComboEnabled and toolData.IsEquipped then
+			runAutoCombo(toolData)
+		end
+
 		if refreshUI then pcall(refreshUI) end
 		return
 	end
@@ -1223,6 +1358,14 @@ local function toggleEquipTool(toolData)
 		hum:UnequipTools()
 	else
 		hum:EquipTool(tool)
+		-- 🔧 se auto combo estiver ligado, dispara as demais ao equipar/usar
+		if autoComboEnabled then
+			task.wait(0.05)
+			pcall(function()
+				if tool.Activate then tool:Activate() end
+			end)
+			runAutoCombo(toolData)
+		end
 	end
 	if refreshUI then pcall(refreshUI) end
 end
@@ -1542,8 +1685,8 @@ invScroll.InputBegan:Connect(function(input)
 	if not isOpen or not selectedTool then return end
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		if isToolInHotbar(selectedTool) then
-			storeToolInInventory(selectedTool)
-			refreshUI()
+				storeToolInInventory(selectedTool)
+				refreshUI()
 		end
 	end
 end)
@@ -1731,7 +1874,7 @@ refreshUI = function()
 				end
 			end
 
-invScroll.CanvasSize = UDim2.new(0, 0, 0, gridLayout.AbsoluteContentSize.Y + 18)
+			invScroll.CanvasSize = UDim2.new(0, 0, 0, gridLayout.AbsoluteContentSize.Y + 18)
 		end
 	end)
 
