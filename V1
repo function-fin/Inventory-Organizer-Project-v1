@@ -1,6 +1,6 @@
 -- Custom Backpack + Center-Expanding 10-Slot Hotbar + Drag & Drop + Click-to-Move
 -- Integrado com _G.ScriptAdapter + suporte a itens adaptados + Builds
--- v11: Auto Combo (Floder) com gatilho por clique/toque intencional (sem arrasto)
+-- v12: Auto Combo (Floder) garante ativação da primeira habilidade antes das demais
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -103,7 +103,7 @@ local lastAppliedBuildIndex = nil
 -- AUTO COMBO / FLODER
 local autoComboEnabled = false
 local comboRunning = false
-local COMBO_DELAY = 0.12
+local COMBO_DELAY = 0.15
 
 local refreshUI
 local destroyDragGhost
@@ -546,7 +546,7 @@ comboToggleBtn.MouseButton1Click:Connect(function()
 	updateComboToggleVisual()
 end)
 
--- Barra de pesquisa (encurtada e afastada do combo)
+-- Barra de pesquisa
 local searchBox = Instance.new("TextBox")
 searchBox.Name = "SearchBox"
 searchBox.Size = UDim2.new(0.26, 0, 0.14, 0)
@@ -1240,7 +1240,7 @@ UnregisterTool = function(toolData)
 	Adapter.RegisteredTools[toolData.Id] = nil
 end
 
--- Dispara uma Tool (física ou adaptada) para o combo
+-- 🔧 Dispara uma Tool (física ou adaptada) para o combo (demais)
 local function triggerToolForCombo(toolData)
 	if not toolData then return end
 	if not toolData.ToolInstance then
@@ -1261,7 +1261,7 @@ local function triggerToolForCombo(toolData)
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		if not hum then return end
 		hum:EquipTool(tool)
-		task.wait(0.05)
+		task.wait(0.06)
 		pcall(function()
 			if tool.Activate then
 				tool:Activate()
@@ -1270,12 +1270,43 @@ local function triggerToolForCombo(toolData)
 	end
 end
 
--- Executa o combo: recebe a tool inicial e dispara as demais da hotbar
+-- 🔧 Dispara a PRIMEIRA habilidade (a que originou o clique) de forma garantida
+local function triggerFirstToolForCombo(toolData)
+	if not toolData then return end
+	if not toolData.ToolInstance then
+		if not toolData.IsEquipped then
+			toolData.IsEquipped = true
+			if toolData.OnEquip then pcall(toolData.OnEquip) end
+		end
+	else
+		local tool = toolData.ToolInstance
+		if not isToolStillReal(tool) then return end
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not hum then return end
+		if tool.Parent ~= char then
+			hum:EquipTool(tool)
+			task.wait(0.03)
+		end
+		pcall(function()
+			if tool.Activate then
+				tool:Activate()
+			end
+		end)
+	end
+end
+
+-- 🔧 Executa o combo: PRIMEIRA garantida + depois as demais da hotbar
 runAutoCombo = function(firstToolData)
 	if comboRunning then return end
 	comboRunning = true
 
 	task.spawn(function()
+		-- 1) garante a ativação da primeira habilidade (gatilho)
+		triggerFirstToolForCombo(firstToolData)
+		task.wait(COMBO_DELAY)
+
+		-- 2) dispara as demais da hotbar em sequência
 		local toRun = {}
 		for i = 1, HOTBAR_MAX do
 			local td = hotbarOrder[i]
