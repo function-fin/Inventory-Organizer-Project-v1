@@ -1,6 +1,6 @@
 -- Custom Backpack + Center-Expanding 10-Slot Hotbar + Bonus 10-Slot Hotbar + Drag & Drop + Click-to-Move
 -- Integrado com _G.ScriptAdapter + suporte a itens adaptados + Builds
--- v13: Hotbar Bônus (+10 Slots) com Toggle, persistência em Builds e integração ao Auto Combo
+-- v14: Layout corrigido (Hotbar Principal elevada + Bônus abaixo sem sobreposição + números brancos)
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -681,11 +681,12 @@ gridLayout.FillDirectionMaxCells = 9
 gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 gridLayout.Parent = invScroll
 
+-- ================= HOTBAR PRINCIPAL (ELEVADA) =================
 local hotbarFrame = Instance.new("Frame")
 hotbarFrame.Name = "HotbarFrame"
 hotbarFrame.Size = UDim2.new(0, 240, 0, 78)
-hotbarFrame.Position = UDim2.new(0.465, 0, 0.855, 0)
-hotbarFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+hotbarFrame.Position = UDim2.new(0.465, 0, 0.875, 0)
+hotbarFrame.AnchorPoint = Vector2.new(0.5, 1)
 hotbarFrame.BackgroundColor3 = Color3.fromRGB(46, 46, 48)
 hotbarFrame.BackgroundTransparency = 0.08
 hotbarFrame.Visible = false
@@ -706,12 +707,12 @@ hotbarList.Padding = UDim.new(0, 7)
 hotbarList.SortOrder = Enum.SortOrder.LayoutOrder
 hotbarList.Parent = hotbarFrame
 
--- ================= HOTBAR BÔNUS (+10 SLOTS) =================
+-- ================= HOTBAR BÔNUS (+10 SLOTS) ABAIXO =================
 local bonusHotbarFrame = Instance.new("Frame")
 bonusHotbarFrame.Name = "BonusHotbarFrame"
 bonusHotbarFrame.Size = UDim2.new(0, 240, 0, 58)
-bonusHotbarFrame.Position = UDim2.new(0.465, 0, 0.985, 0)
-bonusHotbarFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+bonusHotbarFrame.Position = UDim2.new(0.465, 0, 0.89, 0)
+bonusHotbarFrame.AnchorPoint = Vector2.new(0.5, 0)
 bonusHotbarFrame.BackgroundColor3 = Color3.fromRGB(46, 46, 48)
 bonusHotbarFrame.BackgroundTransparency = 0.08
 bonusHotbarFrame.Visible = false
@@ -999,7 +1000,6 @@ applyBuild = function(index)
 	local build = builds[index]
 	if not build or not build.slots then return end
 
-	-- Clear current hotbars
 	for i = 1, HOTBAR_MAX do
 		local td = hotbarOrder[i]
 		if td then
@@ -1023,7 +1023,6 @@ applyBuild = function(index)
 	end
 	hiddenFromHotbar = {}
 
-	-- Apply main hotbar
 	for slotIdx, saved in pairs(build.slots) do
 		local td = findToolDataByIdentifier(saved.id) or findToolDataByIdentifier(saved.name)
 		if td then
@@ -1035,7 +1034,6 @@ applyBuild = function(index)
 		end
 	end
 
-	-- Apply bonus hotbar (if enabled)
 	if build.bonusHotbarEnabled ~= nil then
 		bonusHotbarEnabled = build.bonusHotbarEnabled
 		updateBonusToggleVisual()
@@ -1400,7 +1398,6 @@ UnregisterTool = function(toolData)
 	Adapter.RegisteredTools[toolData.Id] = nil
 end
 
--- 🔧 Dispara uma Tool (física ou adaptada) para o combo (demais)
 local function triggerToolForCombo(toolData)
 	if not toolData then return end
 	if not toolData.ToolInstance then
@@ -1430,7 +1427,6 @@ local function triggerToolForCombo(toolData)
 	end
 end
 
--- 🔧 Dispara a PRIMEIRA habilidade (a que originou o clique) de forma garantida
 local function triggerFirstToolForCombo(toolData)
 	if not toolData then return end
 	if not toolData.ToolInstance then
@@ -1456,17 +1452,14 @@ local function triggerFirstToolForCombo(toolData)
 	end
 end
 
--- 🔧 Executa o combo: PRIMEIRA garantida + depois as demais da hotbar principal + bônus (se ativada)
 runAutoCombo = function(firstToolData)
 	if comboRunning then return end
 	comboRunning = true
 
 	task.spawn(function()
-		-- 1) garante a ativação da primeira habilidade (gatilho)
 		triggerFirstToolForCombo(firstToolData)
 		task.wait(COMBO_DELAY)
 
-		-- 2) dispara as demais da hotbar principal em sequência
 		local toRun = {}
 		for i = 1, HOTBAR_MAX do
 			local td = hotbarOrder[i]
@@ -1475,7 +1468,6 @@ runAutoCombo = function(firstToolData)
 			end
 		end
 
-		-- 3) dispara as ferramentas da hotbar bônus se ativada
 		if bonusHotbarEnabled then
 			for i = 1, HOTBAR_MAX do
 				local td = bonusHotbarOrder[i]
@@ -1496,7 +1488,6 @@ runAutoCombo = function(firstToolData)
 	end)
 end
 
--- Selecionar/equipar a Tool (NÃO dispara combo)
 local function toggleEquipTool(toolData)
 	if not toolData then return end
 
@@ -1587,7 +1578,6 @@ local function assignToolToSlot(toolData, slotIdx, isBonus)
 	if isBonus then
 		local existing = bonusHotbarOrder[slotIdx]
 		if existing and existing ~= toolData then
-			-- swap? No, just move existing back to inventory (hidden)
 			hiddenFromHotbar[existing] = true
 		end
 		bonusHotbarOrder[slotIdx] = toolData
@@ -1684,7 +1674,6 @@ local function isInsideGui(guiObj, pos)
 end
 
 local function findHotbarSlotAt(pos)
-	-- Check bonus hotbar first if enabled
 	if bonusHotbarEnabled and bonusHotbarFrame.Visible then
 		for _, child in ipairs(bonusHotbarFrame:GetChildren()) do
 			if (child:IsA("TextButton") or child:IsA("ImageButton")) and isInsideGui(child, pos) then
@@ -1701,7 +1690,6 @@ local function findHotbarSlotAt(pos)
 		end
 	end
 
-	-- Check main hotbar
 	for _, child in ipairs(hotbarFrame:GetChildren()) do
 		if (child:IsA("TextButton") or child:IsA("ImageButton")) and isInsideGui(child, pos) then
 			local idx = child:GetAttribute("SlotIndex")
@@ -1846,7 +1834,8 @@ local function createSlotButton(parentObj, isHotbar, isBonus, keyLabelText, slot
 		num.Position = UDim2.new(0.06, 0, 0.04, 0)
 		num.BackgroundTransparency = 1
 		num.Text = keyLabelText
-		num.TextColor3 = isBonus and Color3.fromRGB(255, 200, 100) or Color3.fromRGB(190, 190, 198)
+		-- Números brancos iguais aos principais
+		num.TextColor3 = Color3.fromRGB(235, 235, 240)
 		num.TextScaled = true
 		num.TextXAlignment = Enum.TextXAlignment.Left
 		num.Parent = btn
@@ -1926,7 +1915,7 @@ refreshUI = function()
 		local activeMain, activeBonus = syncHotbar()
 		local equipped = getEquippedTool()
 
-		-- Main hotbar
+		-- Hotbar Principal
 		clearChildrenButtons(hotbarFrame)
 		local slotsToShow = {}
 		if isOpen then
@@ -2047,7 +2036,7 @@ refreshUI = function()
 			end
 		end
 
-		-- Bonus hotbar
+		-- Hotbar Bônus
 		bonusHotbarFrame.Visible = bonusHotbarEnabled and (isOpen or #activeBonus > 0)
 		if bonusHotbarFrame.Visible then
 			clearChildrenButtons(bonusHotbarFrame)
@@ -2077,7 +2066,7 @@ refreshUI = function()
 						st.Thickness = 2
 						st.Transparency = 0
 					elseif tool and tool == equipped then
-						st.Color = Color3.fromRGB(255, 190, 80)
+						st.Color = Color3.fromRGB(80, 185, 255)
 						st.Thickness = 2
 						st.Transparency = 0
 					else
