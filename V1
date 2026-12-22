@@ -1,6 +1,6 @@
 -- Custom Backpack + Center-Expanding 10-Slot Hotbar + Bonus 10-Slot Hotbar + Drag & Drop + Click-to-Move
 -- Integrado com _G.ScriptAdapter + suporte a itens adaptados + Builds
--- v15: Hotbar Principal mais alta (Y=0.805), Bônus logo abaixo (Y=0.815), tamanho reduzido em 5%
+-- v16: Hotbar Bônus visível apenas com inventário aberto; hotbar principal alterna tamanho/posição dinamicamente
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -681,11 +681,11 @@ gridLayout.FillDirectionMaxCells = 9
 gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 gridLayout.Parent = invScroll
 
--- ================= HOTBAR PRINCIPAL (ELEVADA, -5%) =================
+-- ================= HOTBAR PRINCIPAL =================
 local hotbarFrame = Instance.new("Frame")
 hotbarFrame.Name = "HotbarFrame"
-hotbarFrame.Size = UDim2.new(0, 228, 0, 74)
-hotbarFrame.Position = UDim2.new(0.465, 0, 0.805, 0)
+hotbarFrame.Size = UDim2.new(0, 240, 0, 78)
+hotbarFrame.Position = UDim2.new(0.465, 0, 0.875, 0)
 hotbarFrame.AnchorPoint = Vector2.new(0.5, 1)
 hotbarFrame.BackgroundColor3 = Color3.fromRGB(46, 46, 48)
 hotbarFrame.BackgroundTransparency = 0.08
@@ -707,7 +707,7 @@ hotbarList.Padding = UDim.new(0, 7)
 hotbarList.SortOrder = Enum.SortOrder.LayoutOrder
 hotbarList.Parent = hotbarFrame
 
--- ================= HOTBAR BÔNUS (+10 SLOTS) ABAIXO, -5% =================
+-- ================= HOTBAR BÔNUS (+10 SLOTS) =================
 local bonusHotbarFrame = Instance.new("Frame")
 bonusHotbarFrame.Name = "BonusHotbarFrame"
 bonusHotbarFrame.Size = UDim2.new(0, 228, 0, 52)
@@ -1674,7 +1674,7 @@ local function isInsideGui(guiObj, pos)
 end
 
 local function findHotbarSlotAt(pos)
-	if bonusHotbarEnabled and bonusHotbarFrame.Visible then
+	if bonusHotbarEnabled and isOpen and bonusHotbarFrame.Visible then
 		for _, child in ipairs(bonusHotbarFrame:GetChildren()) do
 			if (child:IsA("TextButton") or child:IsA("ImageButton")) and isInsideGui(child, pos) then
 				local idx = child:GetAttribute("BonusSlotIndex")
@@ -1914,7 +1914,7 @@ refreshUI = function()
 		local activeMain, activeBonus = syncHotbar()
 		local equipped = getEquippedTool()
 
-		-- Hotbar Principal
+		-- Hotbar Principal: alterna posição e tamanho conforme isOpen
 		clearChildrenButtons(hotbarFrame)
 		local slotsToShow = {}
 		if isOpen then
@@ -1939,11 +1939,20 @@ refreshUI = function()
 		else
 			hotbarFrame.Visible = true
 			local count = #slotsToShow
-			-- -5% em relação aos tamanhos anteriores
-			local slotPx = (count >= 8) and 49 or 59
+			-- Se inventário aberto: tamanho reduzido (-5%) e posição elevada
+			-- Se inventário fechado: tamanho e posição originais
+			local slotPx
+			if isOpen then
+				slotPx = (count >= 8) and 49 or 59
+				hotbarFrame.Position = UDim2.new(0.465, 0, 0.805, 0)
+			else
+				slotPx = (count >= 8) and 52 or 62
+				hotbarFrame.Position = UDim2.new(0.465, 0, 0.875, 0)
+			end
 			local gap = 7
 			local totalW = (count * slotPx) + ((count - 1) * gap) + 16
-			hotbarFrame.Size = UDim2.new(0, totalW, 0, slotPx + 13)
+			local height = slotPx + (isOpen and 13 or 14)
+			hotbarFrame.Size = UDim2.new(0, totalW, 0, height)
 			hotbarList.Padding = UDim.new(0, gap)
 
 			for _, slotIdx in ipairs(slotsToShow) do
@@ -2036,16 +2045,16 @@ refreshUI = function()
 			end
 		end
 
-		-- Hotbar Bônus
-		bonusHotbarFrame.Visible = bonusHotbarEnabled and (isOpen or #activeBonus > 0)
+		-- Hotbar Bônus: VISÍVEL APENAS QUANDO INVENTÁRIO ABERTO
+		bonusHotbarFrame.Visible = isOpen and bonusHotbarEnabled
 		if bonusHotbarFrame.Visible then
 			clearChildrenButtons(bonusHotbarFrame)
 			local count = HOTBAR_MAX
-			-- -5% em relação ao tamanho anterior
 			local slotPx = 40
 			local gap = 4
 			local totalW = (count * slotPx) + ((count - 1) * gap) + 12
 			bonusHotbarFrame.Size = UDim2.new(0, totalW, 0, slotPx + 11)
+			bonusHotbarFrame.Position = UDim2.new(0.465, 0, 0.815, 0)
 			bonusHotbarList.Padding = UDim.new(0, gap)
 
 			for slotIdx = 1, HOTBAR_MAX do
