@@ -1,7 +1,7 @@
 -- Custom Backpack + Hotbar Principal 10 Slots + Hotbar Bônus +10 Slots
 -- Drag & Drop + Click-to-Move + Builds + Auto Combo (Floder)
 -- Integrado com _G.ScriptAdapter + itens adaptados
--- v14: +10 Slots posicionados abaixo da hotbar principal + toggle liga/desliga
+-- v15: corrige escopo de draggingFromBonus + garante abertura pelo botão externo
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -90,8 +90,10 @@ local searchText = ""
 local initialized = false
 local selectedTool = nil
 
+-- Drag & Drop
 local draggingTool = nil
 local draggingFromHotbarSlot = nil
+local draggingFromBonus = false -- 🔧 declarado no escopo correto
 local dragGhost = nil
 local dragStartPos = nil
 local isDraggingMoved = false
@@ -1255,6 +1257,7 @@ setOpenState = function(open)
 		selectedTool = nil
 		draggingTool = nil
 		draggingFromHotbarSlot = nil
+		draggingFromBonus = false
 		if destroyDragGhost then
 			destroyDragGhost()
 		end
@@ -1463,7 +1466,6 @@ local function triggerFirstToolForCombo(toolData)
 	end
 end
 
--- Executa o combo: PRIMEIRA garantida + demais (principal + bônus)
 runAutoCombo = function(firstToolData)
 	if comboRunning then return end
 	comboRunning = true
