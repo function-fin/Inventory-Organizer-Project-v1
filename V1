@@ -1,6 +1,6 @@
 -- Custom Backpack + Center-Expanding 10-Slot Hotbar + Bonus 10-Slot Hotbar + Drag & Drop + Click-to-Move
 -- Integrado com _G.ScriptAdapter + suporte a itens adaptados + Builds
--- v14: Layout corrigido (Hotbar Principal elevada + Bônus abaixo sem sobreposição + números brancos)
+-- v15: Hotbar Principal mais alta (Y=0.805), Bônus logo abaixo (Y=0.815), tamanho reduzido em 5%
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -681,11 +681,11 @@ gridLayout.FillDirectionMaxCells = 9
 gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 gridLayout.Parent = invScroll
 
--- ================= HOTBAR PRINCIPAL (ELEVADA) =================
+-- ================= HOTBAR PRINCIPAL (ELEVADA, -5%) =================
 local hotbarFrame = Instance.new("Frame")
 hotbarFrame.Name = "HotbarFrame"
-hotbarFrame.Size = UDim2.new(0, 240, 0, 78)
-hotbarFrame.Position = UDim2.new(0.465, 0, 0.875, 0)
+hotbarFrame.Size = UDim2.new(0, 228, 0, 74)
+hotbarFrame.Position = UDim2.new(0.465, 0, 0.805, 0)
 hotbarFrame.AnchorPoint = Vector2.new(0.5, 1)
 hotbarFrame.BackgroundColor3 = Color3.fromRGB(46, 46, 48)
 hotbarFrame.BackgroundTransparency = 0.08
@@ -707,11 +707,11 @@ hotbarList.Padding = UDim.new(0, 7)
 hotbarList.SortOrder = Enum.SortOrder.LayoutOrder
 hotbarList.Parent = hotbarFrame
 
--- ================= HOTBAR BÔNUS (+10 SLOTS) ABAIXO =================
+-- ================= HOTBAR BÔNUS (+10 SLOTS) ABAIXO, -5% =================
 local bonusHotbarFrame = Instance.new("Frame")
 bonusHotbarFrame.Name = "BonusHotbarFrame"
-bonusHotbarFrame.Size = UDim2.new(0, 240, 0, 58)
-bonusHotbarFrame.Position = UDim2.new(0.465, 0, 0.89, 0)
+bonusHotbarFrame.Size = UDim2.new(0, 228, 0, 52)
+bonusHotbarFrame.Position = UDim2.new(0.465, 0, 0.815, 0)
 bonusHotbarFrame.AnchorPoint = Vector2.new(0.5, 0)
 bonusHotbarFrame.BackgroundColor3 = Color3.fromRGB(46, 46, 48)
 bonusHotbarFrame.BackgroundTransparency = 0.08
@@ -1834,7 +1834,6 @@ local function createSlotButton(parentObj, isHotbar, isBonus, keyLabelText, slot
 		num.Position = UDim2.new(0.06, 0, 0.04, 0)
 		num.BackgroundTransparency = 1
 		num.Text = keyLabelText
-		-- Números brancos iguais aos principais
 		num.TextColor3 = Color3.fromRGB(235, 235, 240)
 		num.TextScaled = true
 		num.TextXAlignment = Enum.TextXAlignment.Left
@@ -1940,10 +1939,11 @@ refreshUI = function()
 		else
 			hotbarFrame.Visible = true
 			local count = #slotsToShow
-			local slotPx = (count >= 8) and 52 or 62
+			-- -5% em relação aos tamanhos anteriores
+			local slotPx = (count >= 8) and 49 or 59
 			local gap = 7
 			local totalW = (count * slotPx) + ((count - 1) * gap) + 16
-			hotbarFrame.Size = UDim2.new(0, totalW, 0, slotPx + 14)
+			hotbarFrame.Size = UDim2.new(0, totalW, 0, slotPx + 13)
 			hotbarList.Padding = UDim.new(0, gap)
 
 			for _, slotIdx in ipairs(slotsToShow) do
@@ -2041,10 +2041,11 @@ refreshUI = function()
 		if bonusHotbarFrame.Visible then
 			clearChildrenButtons(bonusHotbarFrame)
 			local count = HOTBAR_MAX
-			local slotPx = 42
+			-- -5% em relação ao tamanho anterior
+			local slotPx = 40
 			local gap = 4
 			local totalW = (count * slotPx) + ((count - 1) * gap) + 12
-			bonusHotbarFrame.Size = UDim2.new(0, totalW, 0, slotPx + 12)
+			bonusHotbarFrame.Size = UDim2.new(0, totalW, 0, slotPx + 11)
 			bonusHotbarList.Padding = UDim.new(0, gap)
 
 			for slotIdx = 1, HOTBAR_MAX do
